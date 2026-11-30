@@ -1,0 +1,18 @@
+[project]
+name = "driver-triage"
+version = "1.0.0"
+description = "Recovers WDM/KMDF dispatch routines and IOCTL codes and flags IOCTL risks"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Kazuma Matsumoto" }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib -q"
+
+[tool.coverage.run]
+source = ["driver_triage/core"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
