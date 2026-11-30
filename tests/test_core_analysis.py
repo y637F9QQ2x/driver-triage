@@ -321,6 +321,23 @@ def test_resolve_wdf_callbacks_partial_register_write_kills_constant():
     assert resolve_wdf_callbacks(fn, scan_wdf_calls(fn, TABLE, 8), 8) == ()
 
 
+def test_resolve_wdf_callbacks_major_from_low_sub_register_write():
+    r9 = reg("r9", 40)
+    wdf_call = E("LOAD_STRUCT", src=V(RAX), offset=wdf_table_offset("WdfDeviceInitAssignWdmIrpPreprocessCallback"))
+    fn = ILFunction(0, "", (), (
+        E("SET_VAR", dest=RAX, src=E("LOAD", src=P(TABLE))),
+        E("SET_VAR_FIELD", size=1, dest=r9, offset=0, src=C(0x1B, 1)),     # mov r9b, 0x1b (IRP_MJ_PNP)
+        E("CALL", 0x10, output=(), dest=wdf_call, params=(C(0), C(0), P(0x140003300), V(r9), C(0), C(0))),
+        E("SET_VAR_FIELD", size=1, dest=r9, offset=1, src=C(0x0E, 1)),     # high byte: not the register's value
+        E("CALL", 0x14, output=(), dest=wdf_call, params=(C(0), C(0), P(0x140003400), V(r9), C(0), C(0))),
+    ))
+    hits = resolve_wdf_callbacks(fn, scan_wdf_calls(fn, TABLE, 8), 8)
+    assert [(h.name, h.target, h.call_address, h.major) for h in hits] == [
+        ("EvtDeviceWdmIrpPreprocess", 0x140003300, 0x10, 0x1B),
+        ("EvtDeviceWdmIrpPreprocess", 0x140003400, 0x14, None),
+    ]
+
+
 def test_resolve_wdf_callbacks_ignores_non_stack_addresses():
     fn = ILFunction(0, "", (), (
         E("SET_VAR", dest=RAX, src=E("LOAD", src=P(TABLE))),

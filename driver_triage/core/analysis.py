@@ -660,6 +660,8 @@ def resolve_wdf_callbacks(
                     addr_vars[dest.ident] = pointer
                 elif value is not None:
                     consts[dest.ident] = value
+            elif value is not None and dest.kind == "register" and stmt.get("offset", 0) == 0:
+                consts[dest.ident] = value  # low sub-register write (r9.r9b = 0x1b)
             continue
         if op in ("STORE", "STORE_STRUCT"):
             target = _memory_target(stmt)
