@@ -445,18 +445,19 @@ def test_max_results_bounds_candidates():
     assert K_IN_LEN == "in_len"
 
 
-def test_hlil_or_condition_maps_every_code_like_real_udfs():
-    """``if (rcx_16 == 0x335004 || rcx_16 == 0x335008)`` from udfs.sys!UdfCommonDevControl (HLIL)."""
+def test_hlil_or_condition_maps_every_code():
+    """Synthetic HLIL ``if (code == 0x9c402404 || code == 0x9c402408 || code > 9)`` with the code
+    read through ``Irp->Tail.Overlay.CurrentStackLocation`` (the shape HLIL gives that access)."""
     overlay = reg("Overlay", 150)
     body = E("BLOCK", 0x10, body=(
         E("VAR_INIT", 0x14, dest=overlay, src=E("STRUCT_FIELD", src=E("DEREF_FIELD", src=V(IRP), offset=0x78),
                                               offset=0x40)),
         E("VAR_INIT", 0x18, dest=RCX, src=E("DEREF", size=4, src=E("ADD", left=V(overlay), right=C(0x18)))),
-        E("IF", 0x20, condition=E("OR", left=E("CMP_E", 0x20, left=V(RCX, 4), right=C(0x335004, 4)),
-                                  right=E("OR", left=E("CMP_E", 0x20, left=V(RCX, 4), right=C(0x335008, 4)),
+        E("IF", 0x20, condition=E("OR", left=E("CMP_E", 0x20, left=V(RCX, 4), right=C(0x9C402404, 4)),
+                                  right=E("OR", left=E("CMP_E", 0x20, left=V(RCX, 4), right=C(0x9C402408, 4)),
                                           right=E("CMP_UGT", left=V(RCX, 4), right=C(9)))),
           true=E("BLOCK", 0x24, body=(E("CALL", 0x28, dest=P(0x7000), params=()),)), false=E("NOP")),
     ))
     uses = {u.value: u for u in analyze_function(fn(body), 8, SEEDS).candidates if u.derived}
-    assert set(uses) == {0x335004, 0x335008}
-    assert uses[0x335004].handler == uses[0x335008].handler == 0x24 and uses[0x335008].callee == 0x7000
+    assert set(uses) == {0x9C402404, 0x9C402408}
+    assert uses[0x9C402404].handler == uses[0x9C402408].handler == 0x24 and uses[0x9C402408].callee == 0x7000

@@ -10,7 +10,7 @@ independent of Binary Ninja.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .errors import ParseError
 from .ioctl import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM, ioctl_confidence, is_known_ioctl
@@ -23,6 +23,8 @@ MAX_TABLE_ENTRIES = 512
 MIN_SCAN_RUN = 3
 _MAX_STRIDE = 0x100
 _MAX_SCAN_BYTES = 8 * 1024 * 1024
+#: :func:`scan_ioctl_tables` polls its ``check`` callback every this many 4-byte positions.
+_CHECK_INTERVAL = 4096
 
 ReadFn = Callable[[int, int], bytes]
 IsCodeFn = Callable[[int], bool]
@@ -167,11 +169,14 @@ def scan_ioctl_tables(
     *,
     min_run: int = MIN_SCAN_RUN,
     max_tables: int = 16,
+    check: Optional[Callable[[], None]] = None,
 ) -> List[IoctlTable]:
     """Find runs of at least ``min_run`` strict-plausible codes of one device type
     at a fixed stride, each entry also holding a pointer for which ``is_code`` is true.
 
-    Strides of two to four pointers are tried with the code in any pointer slot.
+    Strides of two to four pointers are tried with the code in any pointer slot.  A
+    repeated code ends a table (as in :func:`read_ioctl_table`).  ``check`` is called
+    every :data:`_CHECK_INTERVAL` positions and may raise to cancel the scan.
     """
     blob = as_bytes(data, max_size=_MAX_SCAN_BYTES)
     check_int(base_va, "base_va", 0, (1 << 64) - 1)
@@ -181,7 +186,9 @@ def scan_ioctl_tables(
     tables: Dict[int, IoctlTable] = {}
     covered = set()
     strides = (2 * pointer_size, 3 * pointer_size, 4 * pointer_size)
-    for position in range(0, len(blob) - 3, 4):
+    for index, position in enumerate(range(0, len(blob) - 3, 4)):
+        if check is not None and not index % _CHECK_INTERVAL:
+            check()
         if len(tables) >= max_tables:
             break
         if position in covered:
@@ -204,17 +211,22 @@ def _table_at(blob: bytes, base_va: int, position: int, strides: Tuple[int, ...]
             if entry_start < 0 or (base_va + entry_start) % pointer_size:
                 continue
             entries: List[TableEntry] = []
+            # A repeated code ends the table (as in read_ioctl_table), so a walk that reaches
+            # ``min_run`` always succeeds and is marked covered; a failing walk costs fewer than
+            # ``min_run`` entries and the scan stays linear on runs of identical codes.
+            seen: Set[int] = set()
             while len(entries) < MAX_TABLE_ENTRIES:
                 offset = entry_start + len(entries) * stride
                 value = _u32(blob, offset + code_offset)
-                if value is None or not _plausible(value, True):
+                if value is None or not _plausible(value, True) or value in seen:
                     break
                 if entries and value >> 16 != entries[0].code >> 16:
                     break
                 handler = _entry_handler(blob, offset, stride, code_offset, pointer_size, is_code)
                 if handler is None:
                     break
+                seen.add(value)
                 entries.append(TableEntry(value, base_va + offset + code_offset, handler))
-            if len(entries) >= min_run and len({e.code for e in entries}) == len(entries):
+            if len(entries) >= min_run:
                 return IoctlTable(base_va + entry_start, stride, code_offset, tuple(entries))
     return None

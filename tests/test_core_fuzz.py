@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import random
 import string
+import time
 from dataclasses import replace
 
 import pytest
@@ -40,7 +41,7 @@ from driver_triage.core.ioctl import (
 )
 from driver_triage.core.options import AnalysisOptions
 from driver_triage.core.reader import ByteReader
-from driver_triage.core.report import TriageReport
+from driver_triage.core.report import MAX_REPORT_JSON, TriageReport
 from driver_triage.core.wdf import (
     build_wdf_bind_info,
     find_utf16_string,
@@ -223,6 +224,19 @@ def test_fuzz_report_from_json():
         accepted += 1
         assert TriageReport.from_json(report.to_json()) == report
     assert accepted >= 1
+
+
+def test_fuzz_report_from_json_long_unterminated_strings():
+    """Long crafted strings that never close (the depth pre-scan was quadratic on them)."""
+    rng = random.Random(SEED)
+    started = time.perf_counter()
+    for _ in range(12):
+        unit = rng.choice(['\\"', '\\"[', '\\\\\\"', '\\"{', 'a\\"'])
+        text = rng.choice(['"', '["', '{"view_name": "']) + unit * rng.randint(200_000, 1_000_000)
+        text += rng.choice(["", "\\", "\\\\"])
+        with pytest.raises(ParseError):
+            TriageReport.from_json(text[:MAX_REPORT_JSON])
+    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
 
 
 def test_fuzz_byte_reader_operations():

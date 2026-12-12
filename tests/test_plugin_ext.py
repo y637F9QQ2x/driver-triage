@@ -213,6 +213,19 @@ def test_cli_text_json_markdown_and_output_dir(tmp_path):
     assert views["vuln.sys"].get_function_at(WDM["DeviceControl"]).name == "sub_140001500"  # nothing applied
 
 
+def test_cli_inputs_with_the_same_basename_get_distinct_report_files(tmp_path):
+    from _samples import build_kmdf_x64_view
+
+    out_dir = tmp_path / "out"
+    views = {"a/x.sys": build_wdm_x64_view(), "b/x.sys": build_kmdf_x64_view()}
+    code, out, _ = _run(["--output", str(out_dir), "a/x.sys", "b/x.sys"], views)
+    first, second = out_dir / "x.sys.driver-triage.txt", out_dir / "x.sys.2.driver-triage.txt"
+    assert code == 0 and out.splitlines() == [f"a/x.sys: critical -> {first}", f"b/x.sys: critical -> {second}"]
+    assert first.read_text(encoding="utf-8").startswith("Driver Triage: vuln.sys")   # the WDM view
+    assert second.read_text(encoding="utf-8").startswith("Driver Triage: kmdf.sys")  # not overwritten by it
+    assert sorted(p.name for p in out_dir.iterdir()) == sorted([first.name, second.name])
+
+
 def test_cli_options_bndb_and_threshold():
     view = build_wdm_x64_view()
     code, _, _ = _run(["--bndb", "--no-strict", "--call-depth", "9", "--fail-on", "critical", "v.sys"], {"v.sys": view})

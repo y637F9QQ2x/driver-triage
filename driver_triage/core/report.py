@@ -16,7 +16,8 @@ from .risk import FRAMEWORKS, LEVEL_NONE, LEVEL_NOT_ASSESSED, SEVERITY_ORDER, Ha
 from .wdf import WdfBindInfo, WdfVersion
 
 __all__ = [
-    "REPORT_FORMAT", "REPORT_VERSION", "SUPPORTED_VERSIONS", "MAX_REPORT_JSON", "MAX_JSON_DEPTH", "IoctlSite",
+    "REPORT_FORMAT", "REPORT_VERSION", "SUPPORTED_VERSIONS", "MAX_REPORT_JSON", "MAX_JSON_DEPTH", "MAX_ITEMS",
+    "MAX_NOTES", "IoctlSite",
     "WdfCallSite", "CallbackEntry", "AppliedChanges", "TriageReport", "render_markdown", "render_text",
     "DRIVER_MODELS", "IOCTL_CONTEXTS", "sites_from_candidates", "merge_notes", "CONTEXT_LABELS",
 ]
@@ -27,6 +28,8 @@ SUPPORTED_VERSIONS = (1, 2)
 MAX_REPORT_JSON = 8 * 1024 * 1024
 MAX_JSON_DEPTH = 32
 MAX_ITEMS = 100_000
+#: Most notes a stored report may hold (see :func:`merge_notes`).
+MAX_NOTES = 256
 _MAX_TEXT = 4096
 _U64 = (1 << 64) - 1
 
@@ -288,7 +291,7 @@ class TriageReport:
             ioctls=ioctls,
             handlers=handlers,
             risk=risk,
-            notes=tuple(root.texts("notes", 256, _MAX_TEXT)),
+            notes=tuple(root.texts("notes", MAX_NOTES, _MAX_TEXT)),
             exposure=exposure,
             ioctl_mode=mode,
             options=options,
@@ -322,7 +325,11 @@ class TriageReport:
 
 # ------------------------------------------------------------------ JSON helpers
 
-_JSON_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|[\[\]{}]', re.S)
+# A string token also ends at the end of the text (optionally after one trailing backslash), so an
+# unterminated string is consumed in one pass instead of being re-scanned from every quote inside it
+# (that made the pre-scan quadratic). Valid JSON tokenises exactly as before; invalid text is still
+# rejected by ``json.loads``.
+_JSON_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*(?:"|\\?\Z)|[\[\]{}]', re.S)
 
 
 def _check_json_depth(text: str, limit: int) -> None:
@@ -621,6 +628,17 @@ def _md(text: str, limit: int = 200) -> str:
     return _MD_SPECIAL.sub(r"\\\1", clean)
 
 
+def _code(text: str, limit: int = 200) -> str:
+    """Untrusted text as a Markdown code span.  Backslashes are literal inside a code
+    span, so nothing is backslash-escaped; a backtick (the only character that could
+    close the span) is replaced.  Used in list items only, never in table cells."""
+    clean = _CONTROL.sub(" ", str(text))
+    if len(clean) > limit:
+        clean = clean[: limit - 3] + "..."
+    clean = clean.replace("`", "'")
+    return f"`{clean}`" if clean.strip() else "-"
+
+
 def _plain(text: str, limit: int = 200) -> str:
     clean = _CONTROL.sub(" ", str(text))
     return clean if len(clean) <= limit else clean[: limit - 3] + "..."
@@ -828,7 +846,7 @@ def render_markdown(report: TriageReport, title: str = "Driver Triage") -> str:
                               ("Open from user mode as", exposure.user_paths), ("SDDL", exposure.sddl),
                               ("Created without FILE_DEVICE_SECURE_OPEN", exposure.missing_secure_open)):
             if values:
-                lines.append(f"- {label}: " + ", ".join(f"`{_md(v, 300)}`" for v in values))
+                lines.append(f"- {label}: " + ", ".join(_code(v, 300) for v in values))
         if exposure.interfaces:
             lines.append(f"- Device interfaces registered: {exposure.interfaces}")
         if exposure.exclusive is not None:
@@ -1030,9 +1048,16 @@ def sites_from_candidates(candidates: Iterable[Any], function: int, confidence_o
 
 
 def merge_notes(*groups: Sequence[str]) -> Tuple[str, ...]:
+    """Unique notes in order, each cut to the stored-report text limit and at most
+    :data:`MAX_NOTES` of them (the last one then says how many were left out), so the
+    report can always be read back by :meth:`TriageReport.from_dict`."""
     seen: Dict[str, None] = {}
     for group in groups:
         for note in group:
-            if isinstance(note, str) and note and note not in seen:
-                seen[note] = None
-    return tuple(seen)
+            if isinstance(note, str) and note:
+                seen.setdefault(note[:_MAX_TEXT], None)
+    notes = tuple(seen)
+    if len(notes) <= MAX_NOTES:
+        return notes
+    kept = notes[:MAX_NOTES - 1]
+    return kept + (f"... {len(notes) - len(kept)} more note(s) omitted.",)

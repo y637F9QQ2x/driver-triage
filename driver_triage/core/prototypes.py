@@ -21,7 +21,8 @@ ROLE_FAST_IO_DEVICE_CONTROL = "FAST_IO_DEVICE_CONTROL"
 
 Param = Tuple[str, str]  # (type, name)
 
-#: role -> (return type, parameters, calling convention needed on x86)
+#: role -> (return type, parameters, ``__stdcall`` on x86).  x86 kernel-mode WDK builds use /Gz,
+#: so DRIVER_DISPATCH and the KMDF EVT_* callbacks alike are __stdcall there.
 PROTOTYPES: Mapping[str, Tuple[str, Tuple[Param, ...], bool]] = {
     "DRIVER_INITIALIZE": ("NTSTATUS", (("PDRIVER_OBJECT", "DriverObject"), ("PUNICODE_STRING", "RegistryPath")), True),
     ROLE_DISPATCH: ("NTSTATUS", (("PDEVICE_OBJECT", "DeviceObject"), ("PIRP", "Irp")), True),
@@ -33,22 +34,22 @@ PROTOTYPES: Mapping[str, Tuple[str, Tuple[Param, ...], bool]] = {
         ("PFILE_OBJECT", "FileObject"), ("BOOLEAN", "Wait"), ("PVOID", "InputBuffer"), ("ULONG", "InputBufferLength"),
         ("PVOID", "OutputBuffer"), ("ULONG", "OutputBufferLength"), ("ULONG", "IoControlCode"),
         ("PIO_STATUS_BLOCK", "IoStatus"), ("PDEVICE_OBJECT", "DeviceObject")), True),
-    "EVT_WDF_DRIVER_DEVICE_ADD": ("NTSTATUS", (("WDFDRIVER", "Driver"), ("PWDFDEVICE_INIT", "DeviceInit")), False),
-    "EVT_WDF_DRIVER_UNLOAD": ("void", (("WDFDRIVER", "Driver"),), False),
+    "EVT_WDF_DRIVER_DEVICE_ADD": ("NTSTATUS", (("WDFDRIVER", "Driver"), ("PWDFDEVICE_INIT", "DeviceInit")), True),
+    "EVT_WDF_DRIVER_UNLOAD": ("void", (("WDFDRIVER", "Driver"),), True),
     "EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL": ("void", (
         ("WDFQUEUE", "Queue"), ("WDFREQUEST", "Request"), ("size_t", "OutputBufferLength"),
-        ("size_t", "InputBufferLength"), ("ULONG", "IoControlCode")), False),
+        ("size_t", "InputBufferLength"), ("ULONG", "IoControlCode")), True),
     "EVT_WDF_IO_QUEUE_IO_READ": ("void", (("WDFQUEUE", "Queue"), ("WDFREQUEST", "Request"),
-                                          ("size_t", "Length")), False),
-    "EVT_WDF_IO_QUEUE_IO_DEFAULT": ("void", (("WDFQUEUE", "Queue"), ("WDFREQUEST", "Request")), False),
+                                          ("size_t", "Length")), True),
+    "EVT_WDF_IO_QUEUE_IO_DEFAULT": ("void", (("WDFQUEUE", "Queue"), ("WDFREQUEST", "Request")), True),
     "EVT_WDF_IO_QUEUE_IO_STOP": ("void", (("WDFQUEUE", "Queue"), ("WDFREQUEST", "Request"),
-                                          ("ULONG", "ActionFlags")), False),
-    "EVT_WDF_IO_QUEUE_IO_RESUME": ("void", (("WDFQUEUE", "Queue"), ("WDFREQUEST", "Request")), False),
-    "EVT_WDF_IO_IN_CALLER_CONTEXT": ("void", (("WDFDEVICE", "Device"), ("WDFREQUEST", "Request")), False),
-    "EVT_WDFDEVICE_WDM_IRP_PREPROCESS": ("NTSTATUS", (("WDFDEVICE", "Device"), ("PIRP", "Irp")), False),
+                                          ("ULONG", "ActionFlags")), True),
+    "EVT_WDF_IO_QUEUE_IO_RESUME": ("void", (("WDFQUEUE", "Queue"), ("WDFREQUEST", "Request")), True),
+    "EVT_WDF_IO_IN_CALLER_CONTEXT": ("void", (("WDFDEVICE", "Device"), ("WDFREQUEST", "Request")), True),
+    "EVT_WDFDEVICE_WDM_IRP_PREPROCESS": ("NTSTATUS", (("WDFDEVICE", "Device"), ("PIRP", "Irp")), True),
     "EVT_WDF_DEVICE_FILE_CREATE": ("void", (("WDFDEVICE", "Device"), ("WDFREQUEST", "Request"),
-                                            ("WDFFILEOBJECT", "FileObject")), False),
-    "EVT_WDF_FILE_CLOSE": ("void", (("WDFFILEOBJECT", "FileObject"),), False),
+                                            ("WDFFILEOBJECT", "FileObject")), True),
+    "EVT_WDF_FILE_CLOSE": ("void", (("WDFFILEOBJECT", "FileObject"),), True),
 }
 
 #: WDK type name -> stand-in used when the view does not know the type.
@@ -112,7 +113,11 @@ def prototype_text(role: str, function_name: str, *, available: Callable[[str], 
             known = bool(available(type_name))
         except Exception:
             known = False
-        return type_name if known else TYPE_FALLBACKS.get(type_name, "void*")
+        if known:
+            return type_name
+        if type_name == "size_t":  # pointer-sized: a 64-bit stand-in would shift later x86 stack parameters
+            return "uint32_t" if pointer_size == 4 else "uint64_t"
+        return TYPE_FALLBACKS.get(type_name, "void*")
 
     convention = " __stdcall" if stdcall and pointer_size == 4 else ""
     rendered = ", ".join(f"{resolve(t)} {n}" for t, n in params)

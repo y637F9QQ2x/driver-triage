@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .flow import (
+    MAX_TRAVERSAL_NODES,
     USER_POINTER_KINDS,
     ConstantUse,
     FunctionAnalysis,
@@ -31,12 +32,15 @@ from .il import ILFunction
 
 __all__ = [
     "GraphResult", "Loader", "analyze_handler_graph", "select_candidates", "SelectedCandidates",
-    "MAX_VISITS_FACTOR",
+    "MAX_VISITS_FACTOR", "MAX_REBUILT",
 ]
 
 #: ``start -> (MLIL, HLIL)`` or ``None`` when no function exists there.
 Loader = Callable[[int], Optional[Tuple[Optional[ILFunction], Optional[ILFunction]]]]
 MAX_VISITS_FACTOR = 8
+#: Most full codes :func:`select_candidates` rebuilds from function-number-only dispatch
+#: (function numbers x device types); real drivers check one to three device types.
+MAX_REBUILT = 4 * 4096
 
 SeedKey = Tuple[Tuple[int, Label], ...]
 
@@ -70,16 +74,19 @@ def analyze_handler_graph(
     max_functions: int = 400,
     wdf_calls: Optional[Callable[[ILFunction], Mapping[int, str]]] = None,
     check: Optional[Callable[[], None]] = None,
+    max_nodes: int = MAX_TRAVERSAL_NODES,
 ) -> GraphResult:
     """Analyse the handler at ``root`` and its callees (see the module docstring).
 
     ``load`` returns the IL of a function, ``wdf_calls`` the resolved KMDF calls
     of one function (``address -> name``) and ``check`` is invoked before each new
-    function is analysed (it may raise to cancel).
+    function is analysed (it may raise to cancel).  ``max_nodes`` bounds the IL
+    nodes traversed per function (see :func:`.flow.analyze_function`).
     """
     analyses: Dict[Tuple[int, SeedKey], Tuple[Optional[FunctionAnalysis], Optional[FunctionAnalysis]]] = {}
     missing: Set[int] = set()
     order: List[int] = []
+    ordered: Set[int] = set()  # the members of ``order``, for O(1) budget checks
     truncated: Set[int] = set()
     unprobed: Set[Tuple[str, int, int]] = set()
     state = {"budget": False, "visits": 0}
@@ -92,7 +99,7 @@ def analyze_handler_graph(
             return analyses[key]
         if start in missing:
             return None
-        if start not in order and len(order) >= max_functions:
+        if start not in ordered and len(order) >= max_functions:
             state["budget"] = True
             return None
         if check is not None:
@@ -106,10 +113,12 @@ def analyze_handler_graph(
         if wdf_calls is not None and mlil is not None:
             calls = wdf_calls(mlil)
         result = tuple(
-            analyze_function(fn, pointer_size, child_seeds, strict=strict, wdf_calls=calls) if fn is not None else None
+            analyze_function(fn, pointer_size, child_seeds, strict=strict, wdf_calls=calls, max_nodes=max_nodes)
+            if fn is not None else None
             for fn in (mlil, hlil)
         )
-        if start not in order:
+        if start not in ordered:
+            ordered.add(start)
             order.append(start)
         if any(fn is not None and fn.truncated for fn in (mlil, hlil)) or any(
                 a is not None and a.truncated for a in result):
@@ -204,6 +213,8 @@ class SelectedCandidates:
     device_types: Tuple[int, ...] = ()
     #: ``True`` when the driver dispatches on the function number but never checks the method bits
     method_unchecked: bool = False
+    #: ``True`` when more than :data:`MAX_REBUILT` codes would have been rebuilt from function numbers
+    truncated: bool = False
 
 
 def select_candidates(candidates: Sequence[Tuple[int, ConstantUse]],
@@ -218,6 +229,7 @@ def select_candidates(candidates: Sequence[Tuple[int, ConstantUse]],
     * Function-number-only dispatch (``((code >> 2) & 0xFFF) == n``) is rebuilt
       into full codes with the device type (and method/access bits) the driver
       checks; when the device type is never checked the code keeps device type 0.
+      At most :data:`MAX_REBUILT` codes are rebuilt (``truncated`` is then set).
     """
     derived = [item for item in candidates if item[1].derived]
     mode = "dataflow" if derived else "heuristic"
@@ -229,14 +241,22 @@ def select_candidates(candidates: Sequence[Tuple[int, ConstantUse]],
     access = accesses[0] if len(accesses) == 1 else 0
     rebuilt: List[Tuple[int, ConstantUse]] = []
     function_uses = False
+    rebuilt_count = 0
+    truncated = False
     for start, use in pool:
         if use.context != "function":
             rebuilt.append((start, use))
             continue
         function_uses = True
+        if truncated:
+            continue  # the cross product is capped; the remaining function numbers are not rebuilt
         for device in devices or [0]:
+            if rebuilt_count >= MAX_REBUILT:
+                truncated = True
+                break
             code = (device << 16) | (access << 14) | ((use.value & 0xFFF) << 2) | method
             rebuilt.append((start, replace(use, value=code)))
+            rebuilt_count += 1
     exact = {use.value for _, use in rebuilt if use.context in ("cmp", "case", "table", "function")}
     kept = [(start, use) for start, use in rebuilt if use.context != "range" or use.value in exact]
     unique: Dict[Tuple[int, int, str, int], Tuple[int, ConstantUse]] = {}
@@ -247,4 +267,5 @@ def select_candidates(candidates: Sequence[Tuple[int, ConstantUse]],
         mode=mode,
         device_types=tuple(devices),
         method_unchecked=function_uses and not methods,
+        truncated=truncated,
     )

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -12,6 +13,7 @@ from driver_triage.core.ioctl import ioctl_confidence
 from driver_triage.core.options import OPTION_LIMITS, AnalysisOptions
 from driver_triage.core.report import (
     MAX_JSON_DEPTH,
+    MAX_NOTES,
     MAX_REPORT_JSON,
     REPORT_FORMAT,
     REPORT_VERSION,
@@ -149,6 +151,24 @@ def test_from_json_size_limit_and_deep_nesting_without_recursion_error():
     assert TriageReport.from_json(json.dumps(data)).notes == ("[" * 100,)
 
 
+@pytest.mark.parametrize("tail", ["", "\\"])
+def test_unterminated_escaped_string_is_rejected_in_linear_time(tail):
+    # '"' + '\"' * N never closes: the depth pre-scan used to restart at every quote (quadratic)
+    text = '"' + '\\"' * 3_000_000 + tail
+    assert len(text) <= MAX_REPORT_JSON
+    started = time.perf_counter()
+    with pytest.raises(ParseError):
+        TriageReport.from_json(text)
+    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+
+
+def test_strings_with_quotes_backslashes_and_brackets_round_trip():
+    report = TriageReport(view_name='a"b\\c[d{e\\', notes=('"', "\\", "[{", '\\"]'))
+    assert TriageReport.from_json(report.to_json()) == report
+    with pytest.raises(ParseError):
+        TriageReport.from_json("[" * 40 + "]" * 40)  # JSON nested too deeply
+
+
 def test_from_dict_requires_object():
     with pytest.raises(ParseError):
         TriageReport.from_dict([])
@@ -162,6 +182,21 @@ def test_sites_from_candidates_and_merge_notes():
     sites = sites_from_candidates([Use(0x222003, 1, "cmp"), Use(3, 2, "cmp")], 0x10, ioctl_confidence)
     assert sites == [IoctlSite(0x222003, 1, 0x10, "cmp", "high")]
     assert merge_notes(["a", "b"], ["b", "", 5, "c"]) == ("a", "b", "c")  # type: ignore[list-item]
+
+
+def test_merge_notes_caps_count_and_length_so_the_report_reads_back():
+    notes = [f"note {i}" for i in range(300)]
+    merged = merge_notes(notes)
+    assert len(merged) == MAX_NOTES == 256
+    assert merged[:255] == tuple(notes[:255]) and merged[-1] == "... 45 more note(s) omitted."
+    assert merge_notes(notes[:256]) == tuple(notes[:256])  # exactly at the limit: nothing omitted
+    long = merge_notes(["y" * 10_000])
+    assert long == ("y" * 4096,)
+    for notes_kept in (merged, long):
+        report = TriageReport(notes=notes_kept)
+        assert TriageReport.from_json(report.to_json()) == report
+    with pytest.raises(ParseError):
+        TriageReport.from_json(TriageReport(notes=tuple(notes)).to_json())  # what merge_notes prevents
 
 
 def test_dispatch_default_is_independent():

@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from driver_triage.core.annotations import AnnotationLog
+from driver_triage.core.annotations import LOG_VERSION, AnnotationLog, NewerLogError
 from driver_triage.core.errors import ParseError
 from driver_triage.core.model import detect_driver_model, kernel_imports
 from driver_triage.core.pe import ScopeRange, in_except_scope, parse_pe_header, parse_scope_tables
@@ -232,7 +232,22 @@ def test_prototypes_render_with_and_without_wdk_types():
     assert x86 == "int32_t __stdcall DispatchCreate(void* DeviceObject, void* Irp)"
     kmdf = prototype_text("EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL", "EvtIoDeviceControl", pointer_size=4,
                           available=lambda t: t != "WDFQUEUE")
-    assert kmdf.startswith("void EvtIoDeviceControl(void* Queue, WDFREQUEST Request")  # no __stdcall for KMDF
+    # x86 kernel-mode builds use /Gz: KMDF callbacks are __stdcall like DRIVER_DISPATCH
+    assert kmdf == ("void __stdcall EvtIoDeviceControl(void* Queue, WDFREQUEST Request, size_t OutputBufferLength, "
+                    "size_t InputBufferLength, ULONG IoControlCode)")
+    for role in PROTOTYPES:
+        assert " __stdcall " in prototype_text(role, "f", pointer_size=4)
+        assert "__stdcall" not in prototype_text(role, "f", pointer_size=8)
+    # without size_t in the view the stand-in is pointer-sized, so later stack parameters keep their slots
+    no_size_t = lambda t: t not in ("WDFQUEUE", "size_t")  # noqa: E731
+    x86_kmdf = prototype_text("EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL", "EvtIoDeviceControl", pointer_size=4,
+                              available=no_size_t)
+    assert "uint32_t OutputBufferLength" in x86_kmdf and "uint32_t InputBufferLength" in x86_kmdf
+    assert "uint64_t" not in x86_kmdf
+    x64_kmdf = prototype_text("EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL", "EvtIoDeviceControl", pointer_size=8,
+                              available=no_size_t)
+    assert x64_kmdf == ("void EvtIoDeviceControl(void* Queue, WDFREQUEST Request, uint64_t OutputBufferLength, "
+                        "uint64_t InputBufferLength, ULONG IoControlCode)")
 
     def explode(name):
         raise RuntimeError(name)
@@ -296,3 +311,19 @@ def test_annotation_log_roundtrip_and_validation():
             AnnotationLog.from_json(text)
     minimal = AnnotationLog.from_json(json.dumps({"format": "driver-triage-annotations"}))
     assert minimal.is_empty
+
+
+def test_annotation_log_is_versioned():
+    log = AnnotationLog(comments=((1, 2, "IOCTL x"),))
+    assert '"version":1' in log.to_json() and json.loads(log.to_json())["version"] == LOG_VERSION == 1
+    unversioned = json.loads(log.to_json())
+    del unversioned["version"]
+    assert AnnotationLog.from_json(json.dumps(unversioned)) == log  # logs of 1.0.0 carry no version
+    newer = {**unversioned, "version": 2, "something_new": [1]}
+    with pytest.raises(NewerLogError, match="newer Driver Triage"):
+        AnnotationLog.from_json(json.dumps(newer))
+    assert issubclass(NewerLogError, ParseError)
+    for bad in ("x", 0, -1, True, 1.0, None):
+        with pytest.raises(ParseError) as raised:
+            AnnotationLog.from_json(json.dumps({**unversioned, "version": bad}))
+        assert not isinstance(raised.value, NewerLogError)

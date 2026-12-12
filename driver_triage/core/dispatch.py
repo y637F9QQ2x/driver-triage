@@ -1,8 +1,12 @@
 """WDM ``DRIVER_OBJECT`` layout and dispatch-table reconstruction.
 
-Offsets were taken from the Windows Kits 10.0.26100.0 ``wdm.h`` definitions
-(``offsetof`` evaluated by MSVC for AMD64 and x86).  ARM64 uses the same
-64-bit layout as AMD64.
+The offsets follow from the public definitions of ``DRIVER_OBJECT``,
+``DRIVER_EXTENSION``, ``IRP``, ``IO_STACK_LOCATION``, ``FAST_IO_DISPATCH`` and
+``WDF_REQUEST_PARAMETERS`` in Microsoft's driver documentation (also published
+in machine-readable form, for example in Microsoft's MIT-licensed windows-sys
+crate and Windows-Driver-Frameworks headers) with the natural alignment of
+AMD64 and x86; they were cross-checked with ``offsetof`` under MSVC.  ARM64
+uses the same 64-bit layout as AMD64.
 """
 
 from __future__ import annotations
@@ -42,7 +46,7 @@ IRP_MJ_MAXIMUM_FUNCTION = 0x1B
 #: Majors whose requests carry a CTL_CODE-format control code (FSCTL / IOCTL).
 CONTROL_MAJORS = (IRP_MJ_FILE_SYSTEM_CONTROL, IRP_MJ_DEVICE_CONTROL, IRP_MJ_INTERNAL_DEVICE_CONTROL)
 
-#: IRP major function index -> ``IRP_MJ_*`` name (wdm.h).
+#: IRP major function index -> ``IRP_MJ_*`` name (the documented IRP major function codes).
 MAJOR_FUNCTION_TABLE: Dict[int, str] = {
     0x00: "IRP_MJ_CREATE",
     0x01: "IRP_MJ_CREATE_NAMED_PIPE",

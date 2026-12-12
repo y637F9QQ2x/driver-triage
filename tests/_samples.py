@@ -176,7 +176,7 @@ WDM32 = {"DriverEntry": BASE32 + 0x1000, "Create": BASE32 + 0x1100, "DeviceContr
 
 
 def build_wdm_x86_view() -> bn.BinaryView:
-    bv = bn.BinaryView(bytes(0x4000), BASE32, arch=bn.Architecture("x86", 4), filename="/tmp/x86.sys",
+    bv = bn.BinaryView(bytes(0x4000), BASE32, arch=bn.Architecture("x86", 4), filename="build/x86/x86.sys",
                        platform="windows-x86")
     bv.fake_add_symbol(bn.SymbolType.ImportAddressSymbol, WDM32["IAT_ProbeForRead"], "_ProbeForRead@12")
     arg_4 = var("arg_4", 4, STACK)

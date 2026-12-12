@@ -25,12 +25,16 @@ from .reader import ByteReader, as_bytes
 __all__ = [
     "StringRef", "DeviceCall", "DeviceScan", "scan_device_setup", "decode_utf16z", "parse_unicode_string",
     "SddlAssessment", "assess_sddl", "DeviceExposure", "assess_exposure", "FILE_DEVICE_SECURE_OPEN",
-    "DEVICE_APIS", "user_mode_path", "SECURITY_APPLYING_ROUTINES", "MAX_STRING_CHARS",
+    "DEVICE_APIS", "user_mode_path", "SECURITY_APPLYING_ROUTINES", "MAX_STRING_CHARS", "MAX_EXPOSURE_ITEMS",
+    "MAX_EXPOSURE_REASONS",
     "EXPOSURE_WORLD", "EXPOSURE_RESTRICTED", "EXPOSURE_UNKNOWN", "EXPOSURE_NONE",
 ]
 
 FILE_DEVICE_SECURE_OPEN = 0x00000100
 MAX_STRING_CHARS = 512
+#: Most names/links/SDDL strings (and reasons) a :class:`DeviceExposure` keeps; a stored report allows no more.
+MAX_EXPOSURE_ITEMS = 64
+MAX_EXPOSURE_REASONS = 16
 EXPOSURE_WORLD = "world"
 EXPOSURE_RESTRICTED = "restricted"
 EXPOSURE_UNKNOWN = "unknown"
@@ -482,8 +486,12 @@ def assess_exposure(
     else:
         level = EXPOSURE_UNKNOWN
     user_paths = tuple(p for p in (user_mode_path(link) for link in links) if p)
+    # The lists are capped at what a stored report may hold (TriageReport.from_dict), so a
+    # report with many device objects can still be read back.
     return DeviceExposure(
-        level=level, devices=tuple(devices), links=tuple(links), user_paths=user_paths, sddl=tuple(sddls),
-        interfaces=interfaces, missing_secure_open=tuple(dict.fromkeys(missing)), exclusive=exclusive,
-        default_security=default_security, world_sddl=tuple(world), reasons=tuple(reasons),
+        level=level, devices=tuple(devices[:MAX_EXPOSURE_ITEMS]), links=tuple(links[:MAX_EXPOSURE_ITEMS]),
+        user_paths=user_paths[:MAX_EXPOSURE_ITEMS], sddl=tuple(sddls[:MAX_EXPOSURE_ITEMS]),
+        interfaces=interfaces, missing_secure_open=tuple(dict.fromkeys(missing))[:MAX_EXPOSURE_ITEMS],
+        exclusive=exclusive, default_security=default_security, world_sddl=tuple(world[:MAX_EXPOSURE_ITEMS]),
+        reasons=tuple(reasons[:MAX_EXPOSURE_REASONS]),
     )

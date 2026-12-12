@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import json
 import random
+import time
+
+from test_core_fuzz import _mutate
+from test_core_misc import BASE, CODE_END, CODE_START, _image_with_scopes, _pe, _table, reader
 
 from driver_triage.core.annotations import AnnotationLog
 from driver_triage.core.errors import ParseError
@@ -19,9 +23,10 @@ from driver_triage.core.pe import parse_pe_header, parse_scope_tables
 from driver_triage.core.report import TriageReport
 from driver_triage.core.risk import assess_risk
 from driver_triage.core.ioctl import decode_ioctl
+from driver_triage.core.tables import read_ioctl_table, scan_ioctl_tables
 
 SEED = 1234
-ITERATIONS = 1500
+ITERATIONS = 2000
 
 _OPS = ["SET_VAR", "SET_VAR_FIELD", "SET_VAR_SPLIT", "VAR_INIT", "ASSIGN", "STORE", "STORE_STRUCT", "LOAD",
         "LOAD_STRUCT", "DEREF", "DEREF_FIELD", "STRUCT_FIELD", "VAR", "VAR_FIELD", "CONST", "CONST_PTR", "IMPORT",
@@ -125,9 +130,138 @@ def test_fuzz_report_v2_and_annotation_log():
 
 def test_fuzz_assess_risk_with_context():
     rng = random.Random(SEED)
-    for _ in range(300):
+    for _ in range(ITERATIONS):
         codes = [decode_ioctl(rng.getrandbits(32)) for _ in range(rng.randint(0, 6))]
         majors = {c.code: rng.sample([13, 14, 15], rng.randint(0, 2)) for c in codes}
         report = assess_risk(codes, {}, code_majors=majors, method_unchecked=rng.random() < 0.5,
                              runtime_routines=["MmMapIoSpace", "", "x"])
         assert 0 <= report.score <= 100
+
+
+# ----------------------------------------------------- seeded mutations of valid inputs
+# (bit flips, byte sets, truncation, insertion and inflated length fields: test_core_fuzz._mutate)
+
+
+def test_fuzz_pe_header_mutations():
+    rng = random.Random(SEED)
+    seeds = [_pe(), _pe(machine=0x14C, magic=0x10B, subsystem=2, directories=2), _pe(optional_size=72),
+             _pe(exception=(0x3000, 0xFFFFFFF0))]
+    parsed = 0
+    started = time.perf_counter()
+    for _ in range(ITERATIONS):
+        data = _mutate(rng, rng.choice(seeds))
+        try:
+            header = parse_pe_header(data)
+        except ParseError:
+            continue
+        parsed += 1
+        assert header.subsystem_name and 0 <= header.exception_size <= 0xFFFFFFFF
+    assert parsed >= ITERATIONS // 5  # unlike random bytes, the mutants get past the MZ/PE checks
+    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+
+
+def test_fuzz_scope_table_mutations():
+    rng = random.Random(SEED)
+    image = _image_with_scopes()
+    found = 0
+    started = time.perf_counter()
+    for _ in range(ITERATIONS):
+        start, end = rng.choice([(0x2000, 0x2600), (0x3000, 0x3000 + 6 * 12), (0x2000, 0x3000 + 6 * 12)])
+        data = image[:start] + _mutate(rng, image[start:end]) + image[end:]
+        size = rng.choice([6 * 12, 6 * 12, 12, 0, 7 * 12, 12 * rng.randrange(0, 300), rng.randrange(0, 4000)])
+        try:
+            scopes = parse_scope_tables(lambda rva, n: data[rva:rva + n], 0x3000, size,
+                                        size_of_image=rng.choice([len(data), 0xFFFFFFFF, 0x1800]))
+        except ParseError:
+            continue
+        for scope in scopes:
+            assert scope.begin < scope.end
+        found += bool(scopes)
+    assert found >= ITERATIONS // 10
+    assert time.perf_counter() - started < 30
+
+
+def test_fuzz_ioctl_tables_with_duplicate_runs_and_a_call_budget():
+    rng = random.Random(SEED)
+    started = time.perf_counter()
+    for _ in range(ITERATIONS):
+        count = rng.randint(0, 24)
+        codes = [rng.choice([0x222003, 0x9C402000 + 4 * rng.randrange(8), rng.getrandbits(32)]) for _ in range(count)]
+        if codes and rng.random() < 0.3:
+            codes = codes[:1] * rng.randint(2, 64)  # a run of one repeated code
+        entries = [(code, rng.choice([0x140001000 + 0x10 * i, None, 0x10])) for i, code in enumerate(codes)]
+        blob = _mutate(rng, _table(entries, stride=rng.choice([16, 24, 32])))
+        calls = [0]
+
+        def counting(address):
+            calls[0] += 1
+            return CODE_START <= address < CODE_END
+
+        pointer_size = rng.choice([4, 8])
+        for table in scan_ioctl_tables(blob, BASE, pointer_size, counting):
+            codes_seen = [entry.code for entry in table.entries]
+            assert len(codes_seen) >= 3 and len(set(codes_seen)) == len(codes_seen)
+        assert calls[0] <= 64 * (len(blob) // 4 + 1)  # linear in the blob, also on duplicate runs
+        try:
+            table = read_ioctl_table(reader(blob), BASE, rng.choice([0, 8, 12, 16, 24]), rng.choice([0, 4, 8]), 8,
+                                     counting)
+        except ParseError:
+            continue
+        if table is not None:
+            assert len({entry.code for entry in table.entries}) == len(table.entries)
+    assert time.perf_counter() - started < 30
+
+
+def test_fuzz_annotation_log_documents():
+    rng = random.Random(SEED)
+    valid = AnnotationLog(comments=((1, 2, "IOCTL x"),), highlights=((1, 2),),
+                          tags=((1, 2, "Driver Triage", "address"),), renames=((3, "DispatchDeviceControl"),),
+                          enums=((1, 2, 0x222003, 1),), function_comments=((3, "Driver Triage: role"),),
+                          manual_comments=((4, 0, "IOCTL y"),)).to_json()
+    values = [None, -1, 0, 1, 2, "x", [], {}, [[1]], [[1, 2, "x", "y", 5]], [[2 ** 64, 0, "x"]], True,
+              [[1, 2, "x" * 5000]], [[1, 2, 3]], 1.5]
+    accepted = 0
+    started = time.perf_counter()
+    for _ in range(ITERATIONS):
+        if rng.random() < 0.5:  # mutated as text
+            chars = list(valid)
+            for _ in range(rng.randint(1, 4)):
+                if not chars:
+                    break
+                pos = rng.randrange(len(chars))
+                roll = rng.random()
+                if roll < 0.45:
+                    chars[pos] = rng.choice('{}[]",:0123456789-ntfalsrux \\')
+                elif roll < 0.65:
+                    del chars[pos:]
+                else:
+                    chars.insert(pos, rng.choice('[{"0,:'))
+            candidate = "".join(chars)
+            document = candidate.encode("utf-8") if rng.random() < 0.2 else candidate
+        else:  # mutated as JSON
+            data = json.loads(valid)
+            data[rng.choice(list(data) + ["version", "unknown"])] = rng.choice(values)
+            document = json.dumps(data)
+        try:
+            log = AnnotationLog.from_json(document)
+        except ParseError:
+            continue
+        accepted += 1
+        assert AnnotationLog.from_json(log.to_json()) == log
+    assert accepted >= 50
+    assert time.perf_counter() - started < 30
+
+
+def test_fuzz_report_from_json_mb_scale_crafted_documents():
+    rng = random.Random(SEED)
+    pieces = ['\\"', "\\\\", '"', "[", "]", "{", "}", ":", ",", "a", "0", " ", "\\"]
+    started = time.perf_counter()
+    for _ in range(8):
+        unit = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 8)))
+        body = unit * max(1, rng.randint(100_000, 700_000) // len(unit))
+        candidate = rng.choice(['"', '["', '{"a":"', ""]) + body + rng.choice(["", "\\", '"', '"]'])
+        try:
+            TriageReport.from_json(candidate)
+        except ParseError:
+            pass
+    assert time.perf_counter() - started < 30

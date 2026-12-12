@@ -1,10 +1,10 @@
 """IOCTL decoding tests.
 
-Known-answer vectors: the numeric codes were produced by MSVC 14.51 evaluating
-the Windows SDK 10.0.26100 macros (``winioctl.h``, ``ntddscsi.h``, ``ntddcdrm.h``,
-``hidclass.h``, ``ntifs.h``/``mountmgr.h`` definitions); the expected fields are
-the ``CTL_CODE(...)`` arguments written in those headers.  HEVD's IOCTL macro is
-``CTL_CODE(FILE_DEVICE_UNKNOWN, Function, METHOD_NEITHER, FILE_ANY_ACCESS)``.
+Known-answer vectors: the named ones use names and codes as published in
+Microsoft's MIT-licensed windows-sys crate (the source of
+``driver_triage/core/ioctl_names.py``); the expected fields follow from the
+documented ``CTL_CODE`` layout.  Vectors labelled ``SYNTHETIC_*`` are made-up
+codes written for these tests.
 """
 
 from __future__ import annotations
@@ -32,13 +32,13 @@ from driver_triage.core.ioctl import (
     parse_ioctl_text,
 )
 
-# name, code (MSVC-evaluated), device_type, function, method, access
+# name, code, device_type, function, method, access
 SDK_VECTORS = [
     ("IOCTL_DISK_GET_DRIVE_GEOMETRY", 0x00070000, 0x07, 0x000, 0, 0),
     ("IOCTL_DISK_GET_DRIVE_GEOMETRY_EX", 0x000700A0, 0x07, 0x028, 0, 0),
     ("IOCTL_DISK_GET_LENGTH_INFO", 0x0007405C, 0x07, 0x017, 0, 1),
     ("IOCTL_DISK_SET_DRIVE_LAYOUT_EX", 0x0007C054, 0x07, 0x015, 0, 3),
-    ("IOCTL_DISK_COPY_DATA", 0x0007C064, 0x07, 0x019, 0, 3),
+    ("SYNTHETIC_DISK_019_BUFFERED_RW", 0x0007C064, 0x07, 0x019, 0, 3),
     ("IOCTL_STORAGE_QUERY_PROPERTY", 0x002D1400, 0x2D, 0x500, 0, 0),
     ("IOCTL_STORAGE_EJECT_MEDIA", 0x002D4808, 0x2D, 0x202, 0, 1),
     ("IOCTL_STORAGE_GET_DEVICE_NUMBER", 0x002D1080, 0x2D, 0x420, 0, 0),
@@ -46,21 +46,22 @@ SDK_VECTORS = [
     ("IOCTL_SCSI_PASS_THROUGH_DIRECT", 0x0004D014, 0x04, 0x405, 0, 3),
     ("IOCTL_SCSI_MINIPORT", 0x0004D008, 0x04, 0x402, 0, 3),
     ("IOCTL_CDROM_RAW_READ", 0x0002403E, 0x02, 0x00F, 2, 1),
-    ("IOCTL_HID_SET_FEATURE", 0x000B0191, 0x0B, 100, 1, 0),
-    ("IOCTL_HID_GET_FEATURE", 0x000B0192, 0x0B, 100, 2, 0),
+    ("SYNTHETIC_KEYBOARD_100_IN_DIRECT", 0x000B0191, 0x0B, 100, 1, 0),
+    ("SYNTHETIC_KEYBOARD_100_OUT_DIRECT", 0x000B0192, 0x0B, 100, 2, 0),
     ("FSCTL_LOCK_VOLUME", 0x00090018, 0x09, 6, 0, 0),
     ("FSCTL_GET_RETRIEVAL_POINTERS", 0x00090073, 0x09, 28, 3, 0),
     ("FSCTL_MOVE_FILE", 0x00090074, 0x09, 29, 0, 0),
     ("FSCTL_SET_REPARSE_POINT", 0x000900A4, 0x09, 41, 0, 0),
     ("FSCTL_GET_REPARSE_POINT", 0x000900A8, 0x09, 42, 0, 0),
     ("IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS", 0x00560000, 0x56, 0, 0, 0),
-    ("IOCTL_MOUNTMGR_QUERY_POINTS", 0x006D0008, 0x6D, 2, 0, 0),
+    ("IOCTL_VOLUME_QUERY_VOLUME_NUMBER", 0x0056001C, 0x56, 7, 0, 0),
+    ("SYNTHETIC_6D_002_BUFFERED", 0x006D0008, 0x6D, 2, 0, 0),
     ("FSCTL_PIPE_PEEK", 0x0011400C, 0x11, 3, 0, 1),
     ("FSCTL_PIPE_TRANSCEIVE", 0x0011C017, 0x11, 5, 3, 3),
-    ("HEVD_IOCTL_BUFFER_OVERFLOW_STACK", 0x00222003, 0x22, 0x800, 3, 0),
-    ("HEVD_IOCTL_ARBITRARY_WRITE", 0x0022200B, 0x22, 0x802, 3, 0),
-    ("VENDOR_9C40_900_BUFFERED_RW", 0x9C40E400, 0x9C40, 0x900, 0, 3),
-    ("MAX_FIELDS", 0xFFFFFFFF, 0xFFFF, 0xFFF, 3, 3),
+    ("SYNTHETIC_UNKNOWN_800_NEITHER", 0x00222003, 0x22, 0x800, 3, 0),
+    ("SYNTHETIC_UNKNOWN_802_NEITHER", 0x0022200B, 0x22, 0x802, 3, 0),
+    ("SYNTHETIC_VENDOR_9C40_900_BUFFERED_RW", 0x9C40E400, 0x9C40, 0x900, 0, 3),
+    ("SYNTHETIC_MAX_FIELDS", 0xFFFFFFFF, 0xFFFF, 0xFFF, 3, 3),
 ]
 
 
@@ -100,9 +101,11 @@ def test_decode_formula_matches_spec_bitfields():
 def test_device_names():
     assert decode_ioctl(0x00070000).device_name == "FILE_DEVICE_DISK"
     assert decode_ioctl(0x00120000).device_name == "FILE_DEVICE_NETWORK"
-    assert device_type_name(0x0067) == "FILE_DEVICE_CXL_TYPE3"
-    assert device_type_name(0x006D) == "MOUNTMGRCONTROLTYPE"
-    assert device_type_name(0x004D) == "MOUNTDEVCONTROLTYPE"
+    assert device_type_name(0x0061) == "FILE_DEVICE_SOUNDWIRE"
+    assert device_type_name(0x0053) == "FILE_DEVICE_VIRTUAL_BLOCK"
+    # device types the bundled MIT-licensed tables do not name (README: Limitations)
+    assert device_type_name(0x0067) == "UNRECOGNIZED_0x0067"
+    assert device_type_name(0x006D) == "UNRECOGNIZED_0x006D"
     assert device_type_name(0x9C40) == "VENDOR_0x9C40"
     assert device_type_name(0x003C) == "UNRECOGNIZED_0x003C"
     assert device_type_name(0) == "UNRECOGNIZED_0x0000"
@@ -110,6 +113,15 @@ def test_device_names():
     assert device_type_aliases(0x1234) == ()
     assert DEVICE_TYPE_NAMES[0x22] == "FILE_DEVICE_UNKNOWN"
     assert len(DEVICE_TYPE_NAMES) == len(set(DEVICE_TYPE_NAMES.values()))
+
+
+def test_alias_only_device_type(monkeypatch):
+    """A device type known only by another spelling still counts as known (synthetic alias:
+    every alias in the bundled tables also has a FILE_DEVICE_* name)."""
+    monkeypatch.setitem(ioctl.DEVICE_TYPE_ALIASES, 0x006D, ("EXAMPLE_CONTROLTYPE",))
+    assert device_type_name(0x006D) == "EXAMPLE_CONTROLTYPE"
+    assert ioctl_confidence(0x006D0008) == CONFIDENCE_MEDIUM
+    assert decode_ioctl(0x006D0008).ctl_code_expression().startswith("CTL_CODE(EXAMPLE_CONTROLTYPE, 0x002,")
 
 
 def test_method_and_access_name_helpers():
@@ -183,7 +195,8 @@ def test_normalize_constant():
     (0xC3502808, CONFIDENCE_HIGH),      # vendor device type 0xC350 (50000)
     (0x9B0C1EC4, CONFIDENCE_MEDIUM),    # vendor device, Microsoft-range function (0x7B1)
     (0x0007405C, CONFIDENCE_MEDIUM),    # IOCTL_DISK_GET_LENGTH_INFO
-    (0x006D0008, CONFIDENCE_MEDIUM),    # IOCTL_MOUNTMGR_QUERY_POINTS (alias-only device type)
+    (0x0056001C, CONFIDENCE_MEDIUM),    # IOCTL_VOLUME_QUERY_VOLUME_NUMBER
+    (0x006D0008, CONFIDENCE_LOW),       # a device type the bundled tables do not name
     (0x00070000, CONFIDENCE_LOW),       # low 16 bits zero: also a common size constant
     (0x80000000, CONFIDENCE_LOW),
     (0x003C0004, CONFIDENCE_LOW),       # unassigned Microsoft device type
@@ -228,7 +241,8 @@ def test_is_plausible_strict_vs_permissive():
     ("CTL_CODE(IOCTL_STORAGE_BASE, 0x0202, METHOD_BUFFERED, FILE_READ_ACCESS)", 0x002D4808),
     ("CTL_CODE(IOCTL_SCSI_BASE, 0x0405, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)", 0x0004D014),
     ("CTL_CODE(FILE_DEVICE_NAMED_PIPE, 5, METHOD_NEITHER, FILE_READ_DATA | FILE_WRITE_DATA)", 0x0011C017),
-    ("CTL_CODE(MOUNTMGRCONTROLTYPE, 2, METHOD_BUFFERED, FILE_ANY_ACCESS)", 0x006D0008),
+    ("CTL_CODE(IOCTL_VOLUME_BASE, 7, METHOD_BUFFERED, FILE_ANY_ACCESS)", 0x0056001C),
+    ("CTL_CODE(VOLSNAPCONTROLTYPE, 0, METHOD_BUFFERED, 3)", 0x0053C000),
     ("CTL_CODE(FILE_DEVICE_KEYBOARD, (100), METHOD_DIRECT_TO_HARDWARE, FILE_SPECIAL_ACCESS)", 0x000B0191),
     ("CTL_CODE(0x9C40, 0x800 + 0x100, METHOD_BUFFERED, 3)", 0x9C40E400),
     ("0x220000 | 0x2003", 0x222003),

@@ -30,24 +30,25 @@ the right-click menu of an instruction).
 | Command | Enabled | What it does |
 |---|---|---|
 | Analyze Driver | a view is open and no analysis of it is running | Runs the analysis below, applies annotations (see Settings), stores the report in the database metadata (`driver_triage.report`) and opens it (or shows a short summary when *Show report* is off). Failures and cancellation are reported in a message box as well as in the log. |
-| Show Last Report | a report is stored | Re-opens the stored report. |
-| Export Report... | a report is stored | Saves the stored report as Markdown (`.md`), JSON (`.json`, the same format as the stored metadata) or plain text (`.txt`); a name without one of these extensions gets `.md`. |
-| Remove Annotations... | a view is open and no analysis is running | After confirmation, removes every comment line the plugin added (including those of *Comment IOCTL Constants Here*), every highlight, tag and enum display, and restores the default `sub_*` names of functions it renamed (unless you renamed them since). Kept: applied prototypes, the `DRIVER_TRIAGE_IOCTL` enum type, the `WDFFUNCTIONS` type and the pointer type applied to the table variable, and the `WdfFunctions_01xxx` symbol (your own annotations may use them; delete them in the Types view or rename the symbol if you want them gone). One undo step. |
+| Show Last Report | a report is stored | Re-opens the stored report (loaded and rendered in the background). |
+| Export Report... | a report is stored | Saves the stored report as Markdown (`.md`), JSON (`.json`, the same format as the stored metadata) or plain text (`.txt`); a name without one of these extensions gets `.md`, and you are asked before an existing file of that name is replaced. The file is written in the background. |
+| Remove Annotations... | a view is open and no analysis is running | After confirmation, removes every comment line the plugin added (including those of *Comment IOCTL Constants Here*), every highlight, tag and enum display, and restores the default `sub_*` names of functions it renamed (unless you renamed them since). Kept: applied prototypes, the `DRIVER_TRIAGE_IOCTL` enum type, the `WDFFUNCTIONS` type and the pointer type applied to the table variable, and the `WdfFunctions_01xxx` symbol (your own annotations may use them; delete them in the Types view or rename the symbol if you want them gone). One undo step. Runs in the background and can be cancelled from the status bar; what was not removed yet stays recorded, so running the command again finishes the job. |
 | Decode IOCTL Code... | a view is open | Decodes a value typed as `0x222003`, `222003h`, decimal `2236419` or `CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800, METHOD_NEITHER, FILE_ANY_ACCESS)`. |
 | Decode IOCTL Constants Here | always (instruction context) | Decodes the IOCTL-looking constants of the selected instruction, including values Binary Ninja's IL computed over several instructions (ARM64 `movz`/`movk`), with the confidence that each one is an IOCTL code and its SDK name when it is a documented code (shown as a possible name for shared/vendor ranges, see below). |
-| Comment IOCTL Constants Here | always (instruction context) | Same, adds the decoding as a comment and confirms what was added. These comments are recorded in the annotation log: a re-run of the analysis never removes them, **Remove Annotations...** does. |
+| Comment IOCTL Constants Here | no analysis or removal of the view is running (instruction context) | Same, adds the decoding as a comment and confirms what was added. These comments are recorded in the annotation log: a re-run of the analysis never removes them, **Remove Annotations...** does. |
 
 ## What the analysis does
 
 **IOCTL decoding.** Splits a code into device type, function, method and access exactly
-like the `CTL_CODE` macro, with device-type names from the Windows SDK `devioctl.h` and
-names for about 1,400 documented SDK/WDK IOCTL and FSCTL codes (`IOCTL_DISK_*`,
-`IOCTL_STORAGE_*`, `FSCTL_*`, `IOCTL_HID_*`, `IOCTL_SCSI_*`, ...). A name counts as a
-documented Microsoft code only when the device type is below `0x8000` and not
+like the `CTL_CODE` macro, with the `FILE_DEVICE_*` device-type names and the names of
+about 850 documented IOCTL, FSCTL and SMART codes (`IOCTL_DISK_*`, `IOCTL_STORAGE_*`,
+`FSCTL_*`, `IOCTL_SCSI_*`, `IOCTL_USB_*`, ...) as Microsoft publishes them in its
+MIT-licensed windows-sys crate (see *Data sources*). A name counts as a documented
+Microsoft code only when the device type is below `0x8000` and not
 `FILE_DEVICE_UNKNOWN` (`0x22`) and the function number is below `0x800`. Vendor drivers
-use the other ranges for their own codes (a vendor `0x0022000C` is not
-`IOCTL_LAMP_SET_MODE`), so there the SDK name is shown only as a *possible SDK name
-(shared/vendor range)*: it does not lower any severity and is not used for the
+use the other ranges for their own codes (a vendor `0x00220030` is not
+`IOCTL_USBPRINT_GET_LPT_STATUS`), so there the SDK name is shown only as a *possible SDK
+name (shared/vendor range)*: it does not lower any severity and is not used for the
 `DRIVER_TRIAGE_IOCTL` enum member, which is then `IOCTL_<code>`.
 
 **WDM dispatch table.** Starting at the entry function and functions named
@@ -112,7 +113,8 @@ comparisons (`code > 0x222010`, binary-search pivots) are kept only for codes al
 an equality comparison or a case. Dispatch on the function number only
 (`((code >> 2) & 0xFFF) == n`) is rebuilt with the device type the driver checks.
 Dispatch through a `{code, handler}` table compared in a loop is read from the binary;
-if nothing else is found, read-only data is scanned for such tables.
+if nothing else is found, the view's non-code sections (data and read-only data) are
+scanned for such tables.
 
 For every code the report shows the major it is reachable from, how it was seen, the
 function it was found in, the branch that handles it and that branch's handling callee
@@ -179,7 +181,9 @@ is reported as WDM only with evidence (a recovered dispatch store, kernel-only i
 or the PE subsystem `NATIVE`); otherwise it is "unknown (not recognised as a kernel
 driver)".
 
-**Annotations** (each can be switched off; all changes of one run are one undo step):
+**Annotations** (each can be switched off; the annotations of one run are one undo step;
+creating a missing handler function and re-enabling Binary Ninja's skipped analysis happen
+earlier and are undone separately):
 - **Renaming:** only default-named (`sub_*`) functions are renamed (`DispatchDeviceControl`,
   `DispatchDefault` for a routine installed by a fill loop, `FastIoDeviceControl`,
   `EvtIoDeviceControl`, `Ioctl_00222003`, ...). Names you set and names from PDBs or
@@ -208,23 +212,31 @@ driver)".
 
 ## Settings
 
+All settings are in the *Driver Triage* group (keys `driver_triage.*`).
+
 | Key | Default | Meaning |
 |---|---|---|
-| `driverTriage.maxCallDepth` | 2 | Callee levels followed from entry points and handlers (0-6). |
-| `driverTriage.maxFunctions` | 400 | Upper bound on functions analysed in each phase (dispatch recovery, KMDF call resolution, each handler's call graph); a note is added when it is reached. |
-| `driverTriage.maxIlNodes` | 200000 | IL nodes converted per function; larger functions are truncated and the report says so. |
-| `driverTriage.strictIoctlFilter` | true | Use the strict filter for heuristic (non-data-flow) IOCTL candidates. |
-| `driverTriage.createMissingFunctions` | true | Create functions at handler addresses that have none and re-enable skipped handler analysis. |
-| `driverTriage.waitForAnalysis` | true | Wait for Binary Ninja's auto-analysis before analysing. |
-| `driverTriage.renameHandlers` | true | Rename default-named (`sub_*`) handlers and callbacks. |
-| `driverTriage.applyPrototypes` | true | Apply WDK prototypes to recovered routines. |
-| `driverTriage.annotate` | true | Add comments, name `WdfFunctions_01xxx`. |
-| `driverTriage.highlight` | true | Highlight `METHOD_NEITHER` compare sites. |
-| `driverTriage.addTags` | true | Tag handlers, IOCTL sites and risk findings. |
-| `driverTriage.applyIoctlEnum` | true | Display recovered codes with the `DRIVER_TRIAGE_IOCTL` enum. |
-| `driverTriage.defineWdfTypes` | true | Define and apply the `WDFFUNCTIONS` type (independent of `annotate`). |
-| `driverTriage.removeStaleAnnotations` | true | On re-run, remove annotations of the previous run that no longer apply. |
-| `driverTriage.showReport` | true | Open the report when the analysis finishes (otherwise show a summary). |
+| `driver_triage.maxCallDepth` | 2 | Callee levels followed from entry points and handlers (0-6). |
+| `driver_triage.maxFunctions` | 400 | Upper bound on functions analysed in each phase (dispatch recovery, KMDF call resolution, each handler's call graph); a note is added when it is reached. |
+| `driver_triage.maxIlNodes` | 200000 | IL nodes converted per function; larger functions are truncated and the report says so. |
+| `driver_triage.strictIoctlFilter` | true | Use the strict filter for heuristic (non-data-flow) IOCTL candidates. |
+| `driver_triage.createMissingFunctions` | true | Create functions at handler addresses that have none and re-enable skipped handler analysis. |
+| `driver_triage.waitForAnalysis` | true | Wait for Binary Ninja's auto-analysis before analysing. |
+| `driver_triage.renameHandlers` | true | Rename default-named (`sub_*`) handlers and callbacks. |
+| `driver_triage.applyPrototypes` | true | Apply WDK prototypes to recovered routines. |
+| `driver_triage.annotate` | true | Add comments, name `WdfFunctions_01xxx`. |
+| `driver_triage.highlight` | true | Highlight `METHOD_NEITHER` compare sites. |
+| `driver_triage.addTags` | true | Tag handlers, IOCTL sites and risk findings. |
+| `driver_triage.applyIoctlEnum` | true | Display recovered codes with the `DRIVER_TRIAGE_IOCTL` enum. |
+| `driver_triage.defineWdfTypes` | true | Define and apply the `WDFFUNCTIONS` type (independent of `annotate`). |
+| `driver_triage.removeStaleAnnotations` | true | On re-run, remove annotations of the previous run that no longer apply. |
+| `driver_triage.showReport` | true | Open the report when the analysis finishes (otherwise show a summary). |
+
+Driver Triage 1.0.0 used the keys `driverTriage.*`. They stay registered, read-only, in a
+group titled *Driver Triage (old setting names)*, so nothing saved under them is lost: a
+value you set under an old key is copied to its new key once (unless you have already set
+the new key), and a value saved under an old key for a project or a single database still
+applies there unless the new key is set at the same level.
 
 ## Headless batch triage
 
@@ -232,7 +244,7 @@ With a Binary Ninja licence that allows headless use and its Python API on `sys.
 
 ```
 python -m driver_triage driver.sys more.sys            # text reports on standard output
-python -m driver_triage --format json --output out/ C:/drivers/*.sys
+python -m driver_triage --format json --output out/ drivers/*.sys
 python -m driver_triage --fail-on high vendor.sys      # exit code 3 when the level is high or worse
 python -m driver_triage --bndb driver.sys              # also apply annotations, save driver.sys.bndb
 ```
@@ -241,7 +253,7 @@ Run it from the folder that contains the `driver_triage` package. Without `--bnd
 nothing is written; the input files are never modified. `--format json` with several
 inputs and no `--output` prints one JSON array with a report per analysed file (a single
 input prints the report object). `--call-depth`, `--max-functions`, `--max-il-nodes` and
-`--no-strict` correspond to `driverTriage.maxCallDepth`, `maxFunctions`, `maxIlNodes` and
+`--no-strict` correspond to `driver_triage.maxCallDepth`, `maxFunctions`, `maxIlNodes` and
 `strictIoctlFilter` (off).
 
 ## Limitations
@@ -264,38 +276,115 @@ input prints the report object). `--call-depth`, `--max-functions`, `--max-il-no
 - File-system minifilters (communication ports), NDIS and Storport miniports register
   their I/O entry points with class libraries that are not analysed; the report notes it.
 - KMDF support requires the standard WDK `WdfDriverEntry` stub (`KmdfLibrary` bind
-  info). UMDF drivers are not handled. Function-table names are known for indexes 0-457
-  (KMDF 1.35).
+  info). UMDF drivers are not handled. Function-table names are known for indexes 0-457,
+  the table of the newest KMDF headers in Microsoft's open-source Windows-Driver-Frameworks
+  project (KMDF 1.33); drivers built for later versions are named as far as they share
+  that table, and their table size is taken from the driver itself.
+- Names come only from openly licensed Microsoft data (see *Data sources*), so some
+  documented codes and device types have no name here: about 850 control codes are named,
+  and the device types `0x4D` and `0x6D` (mount device and mount manager) and `0x62` to
+  `0x67` are shown as `UNRECOGNIZED_0x....` and treated as unassigned by the IOCTL filter.
+  IOCTL Resolver (see *Prior art*) names codes from a Windows Driver Kit you have
+  installed.
 - The unit tests run the adapter against a stub of the Binary Ninja Python API that
-  mirrors the real names, signatures and IL operand names; fixtures reproduce MLIL/HLIL
-  shapes taken from Binary Ninja's output for real drivers. `integration/` holds an
-  opt-in test that runs the analysis on real drivers with the real API (see below); the
-  plugin has not been validated against a large corpus of drivers.
+  mirrors the real names, signatures and IL operand names; the IL fixtures are synthetic
+  trees written for the tests in the shapes Binary Ninja produces (no output of
+  third-party binaries is included). `integration/` holds an opt-in test that runs the
+  analysis on drivers you provide with the real API (see below); the plugin has not been
+  validated against a large corpus of drivers.
 
 ## Data sources
 
-- KMDF function table and per-version `WdfFunctionTableNumEntries`: generated by
-  `tools/gen_tables.py` from the WDK `wdf/kmdf/<version>/wdffuncenum.h` headers.
-- Device types: Windows SDK 10.0.28000 `shared/devioctl.h`.
-- Documented IOCTL/FSCTL names (`core/ioctl_names.py`): generated by `tools/gen_tables.py`,
-  which expands every `IOCTL_*`/`FSCTL_*`/`SMART_*` macro of the Windows Kits `shared`,
-  `um` and `km` headers through `CTL_CODE`.
-- `DRIVER_OBJECT`, `IRP`, `IO_STACK_LOCATION`, `FAST_IO_DISPATCH`, `WDF_REQUEST_PARAMETERS`,
-  `WDF_*_CONFIG` offsets and the `WDF_BIND_INFO` layouts were checked against
-  MSVC-compiled WDK headers and the `WdfDriverEntry.lib` stubs; the tests contain those
-  known-answer values.
+The name tables are generated by `tools/gen_tables.py` (a development tool, never run by
+the plugin) from two open-source projects that Microsoft publishes under the MIT license;
+the details and notices are in `driver_triage/core/PROVENANCE.md`:
+
+- KMDF function-table order and per-version `WdfFunctionTableNumEntries`
+  (`core/wdf_functions.py`): the public KMDF headers
+  `src/publicinc/wdf/kmdf/<version>/wdffuncenum.h` of
+  [Windows-Driver-Frameworks](https://github.com/microsoft/Windows-Driver-Frameworks)
+  (KMDF 1.15 to 1.33).
+- `FILE_DEVICE_*` device types and the names of documented IOCTL, FSCTL and SMART codes
+  (`core/ioctl_names.py`): the constants of the
+  [windows-sys](https://crates.io/crates/windows-sys) crate 0.61.2, which Microsoft
+  generates from its Win32 and WDK API metadata
+  ([windows-rs](https://github.com/microsoft/windows-rs)).
+
+The `CTL_CODE` layout, the `IRP_MJ_*` codes, the `DRIVER_OBJECT`, `IRP`,
+`IO_STACK_LOCATION`, `FAST_IO_DISPATCH`, `WDF_REQUEST_PARAMETERS` and `WDF_*_CONFIG`
+offsets, the `WDF_BIND_INFO` layouts and the routine prototypes follow Microsoft's public
+driver documentation and the public structure definitions; the tests check them with
+known-answer values and with layouts computed from those definitions.
+
+## Prior art
+
+Driver Triage owes a great deal to earlier work. Reverse engineers have had good tools for
+the initial review of a Windows driver for many years, and this plugin is a modest,
+partial helper that brings some of the same steps to Binary Ninja. We are sincerely
+grateful to the authors of these projects, whose tools and write-ups showed how useful
+such an initial review is:
+
+- [DriverBuddy](https://github.com/nccgroup/DriverBuddy) by NCC Group (Adam Pond and
+  Braden Hollembaek; MIT license), an IDAPython plugin that identifies the driver type,
+  finds the device-control dispatch routines, labels WDM structures and WDF calls, decodes
+  IOCTL codes and flags functions that are prone to misuse.
+- [Driver Buddy Reloaded](https://github.com/VoidSec/DriverBuddyReloaded) by Paolo Stagno
+  (VoidSec; PolyForm Noncommercial License 1.0.0), an IDA Pro plugin that builds on
+  DriverBuddy with driver-type detection, IOCTL discovery and decoding, device ACL checks
+  and a wide range of vulnerability heuristics.
+- [win_driver_plugin](https://github.com/FSecureLABS/win_driver_plugin) by MWR
+  InfoSecurity, published by F-Secure LABS (BSD 3-Clause license), an IDA Pro plugin that
+  finds device names and the dispatch function and decodes IOCTL codes, optionally
+  recovering them with angr.
+- [WinIoCtlDecoder](https://github.com/tandasat/WinIoCtlDecoder) by Satoshi Tanda (MIT
+  license), an IDA Pro plugin that decodes a control code into its device type, function,
+  access and method; DriverBuddy and win_driver_plugin credit it for their decoding.
+- [Windows Driver Analyzer](https://github.com/shareef12/driveranalyzer) by shareef12
+  (MIT license), a Binary Ninja plugin that labels the IRP dispatch routines set in
+  `DriverEntry` and identifies the IOCTL codes a driver supports.
+- [IOCTL Resolver](https://github.com/estr3llas/ioctl_resolver) by Otavio Passos
+  (estr3llas; MIT license), a Binary Ninja plugin that reads the IOCTL codes from a local
+  Windows Driver Kit and applies them as enum types; it can name codes that the tables
+  bundled here lack.
+- [ida_kmdf](https://github.com/thalium/ida_kmdf) by Arnaud Gatignol and Julien
+  Staszewski of THALIUM (the repository declares no license), which types KMDF drivers in
+  IDA Pro from the `WDF_BIND_INFO` structure and the `WDFFUNCTIONS` table.
+- [IOCTLance](https://github.com/zeze-zeze/ioctlance) by Zeze (GPL-3.0), which hunts
+  vulnerabilities in x64 WDM drivers with symbolic execution and taint analysis.
+- Microsoft's WinDbg `!ioctldecode` command, which decodes a control code in the
+  debugger.
+
+No code from these projects is used; this implementation follows the public Windows
+Driver Kit documentation (`CTL_CODE` and "Defining I/O Control Codes", the
+`DRIVER_OBJECT`, `IRP` and `IO_STACK_LOCATION` structures and the KMDF reference).
+Driver Triage is an independent project and is not affiliated with or endorsed by NCC
+Group, Paolo Stagno (VoidSec), MWR InfoSecurity, F-Secure, Satoshi Tanda, shareef12,
+Otavio Passos, THALIUM, Zeze or Microsoft. What it offers is narrow: it works inside
+Binary Ninja on its intermediate language, follows the control code through the
+handler's data flow, resolves calls through the KMDF function table and notes how the
+device is exposed. The tools above remain well-established choices in their own
+environments, and their documentation is well worth reading alongside this one.
+
+We also thank Microsoft for publishing the KMDF headers (Windows-Driver-Frameworks) and
+its API metadata (windows-sys) under the MIT license; the plugin's name tables come from
+them.
 
 ## Development
 
 ```
 python -m pytest tests/
 python -m coverage run --source=driver_triage/core --branch -m pytest tests/ && python -m coverage report
-python tools/gen_tables.py --kits "C:/Program Files (x86)/Windows Kits/10/Include" --check
+python tools/gen_tables.py --wdf <Windows-Driver-Frameworks checkout> --windows-sys <unpacked windows-sys-0.61.2> --check
 ```
 
 The opt-in integration test needs `DRIVER_TRIAGE_BN_PYTHON` (Binary Ninja's `python`
 folder) and `DRIVER_TRIAGE_SAMPLES` (a JSON manifest of drivers and expected results, see
 the docstring of `integration/test_real_binaryninja.py`): `python -m pytest integration`.
+`tests/test_api_conformance.py` compares the test stub of the Binary Ninja API with the
+real API's Python sources (only parsed, never imported) when an installation is found in
+the usual folders or `DRIVER_TRIAGE_BN_PYTHON` points at one, and is skipped otherwise.
+`coverage report` fails when the combined line and branch coverage of `driver_triage/core`
+is below 90%.
 
 `driver_triage/core` is pure Python (standard library only) and has no Binary Ninja
 dependency; `bn_adapter.py` converts Binary Ninja IL into the core's small IL model and
@@ -304,4 +393,11 @@ data. Python 3.10 or newer.
 
 ## License
 
-MIT. Copyright (c) 2026 Kazuma Matsumoto. See `LICENSE`.
+The KMDF function-table names (`driver_triage/core/wdf_functions.py`) are data from
+Microsoft's Windows-Driver-Frameworks (MIT license, Copyright (c) 2015 Microsoft), and
+the control-code and device-type names (`driver_triage/core/ioctl_names.py`) are data
+from Microsoft's windows-sys crate (used under its MIT license, Copyright (c) Microsoft
+Corporation). Their full notices are in those files and in
+`driver_triage/core/PROVENANCE.md`.
+
+MIT, see [LICENSE](LICENSE).

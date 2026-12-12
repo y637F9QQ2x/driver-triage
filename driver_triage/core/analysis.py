@@ -50,6 +50,8 @@ WDF_REQUEST_TYPE_NAMES: Mapping[int, str] = {
 _ASSIGN_OPS = frozenset({"SET_VAR", "SET_VAR_FIELD", "SET_VAR_SPLIT", "SET_VAR_ALIASED", "SET_VAR_ALIASED_FIELD"})
 _LOAD_OPS = frozenset({"LOAD", "LOAD_STRUCT"})
 _MAX_GLOBAL_STORES = 4096
+#: Distinct stack slots :func:`resolve_wdf_callbacks` tracks (like ``scan_driver_object_stores``' stack map).
+_MAX_STACK_SLOTS = 4096
 
 
 def _statements(fn: ILFunction) -> Sequence[ILExpr]:
@@ -535,11 +537,14 @@ def _stack_address(expr: Any, addr_vars: Mapping[str, int]) -> Optional[int]:
 
 
 def _store_stack(stack: Dict[int, int], offset: int, size: int, value: Optional[int]) -> None:
-    """Record a write of ``size`` bytes at stack ``offset`` (overlapped entries are dropped)."""
+    """Record a write of ``size`` bytes at stack ``offset`` (overlapped entries are dropped).
+
+    At most :data:`_MAX_STACK_SLOTS` distinct slots are tracked (an existing slot is
+    still updated), so the zero-fill handling stays bounded on crafted functions."""
     width = size if isinstance(size, int) and not isinstance(size, bool) and 0 < size <= 512 else 1
     for key in range(offset, offset + width):
         stack.pop(key, None)
-    if value is not None:
+    if value is not None and (offset in stack or len(stack) < _MAX_STACK_SLOTS):
         stack[offset] = value
 
 
@@ -683,8 +688,13 @@ def resolve_wdf_callbacks(
             cleared = _zero_fill(stmt, addr_vars, consts)
             if cleared is not None:
                 base, length = cleared
-                for key in [k for k in stack if base <= k < base + length]:
-                    del stack[key]
+                # walk whichever is smaller: the cleared range (at most 0x1000) or the tracked slots
+                if length < len(stack):
+                    for key in range(base, base + length):
+                        stack.pop(key, None)
+                else:
+                    for key in [k for k in stack if base <= k < base + length]:
+                        del stack[key]
         for var in _written_vars(stmt):
             consts.pop(var.ident, None)
             addr_vars.pop(var.ident, None)

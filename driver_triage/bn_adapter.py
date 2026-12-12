@@ -31,7 +31,7 @@ from .core.analysis import (
     scan_wdf_calls,
     wdf_request_dispatch_types,
 )
-from .core.annotations import AnnotationLog
+from .core.annotations import AnnotationLog, NewerLogError
 from .core.dispatch import (
     CONTROL_MAJORS,
     IRP_MJ_DEVICE_CONTROL,
@@ -54,8 +54,16 @@ from .core.exposure import (
     parse_unicode_string,
     scan_device_setup,
 )
-from .core.flow import RAISING_PROBES, BranchFacts, HandlerFacts, Label, call_name, framework_seeds
-from .core.graph import analyze_handler_graph, select_candidates
+from .core.flow import (
+    MAX_TRAVERSAL_NODES,
+    RAISING_PROBES,
+    BranchFacts,
+    HandlerFacts,
+    Label,
+    call_name,
+    framework_seeds,
+)
+from .core.graph import MAX_REBUILT, analyze_handler_graph, select_candidates
 from .core.il import ILExpr, ILFunction, ILVar
 from .core.ioctl import (
     CONFIDENCE_HIGH,
@@ -71,7 +79,7 @@ from .core.model import detect_driver_model
 from .core.options import AnalysisOptions
 from .core.pe import in_except_scope, parse_pe_header, parse_scope_tables
 from .core.prototypes import prototype_text, required_types, role_for_name
-from .core.report import AppliedChanges, CallbackEntry, IoctlSite, TriageReport, WdfCallSite, merge_notes
+from .core.report import MAX_ITEMS, AppliedChanges, CallbackEntry, IoctlSite, TriageReport, WdfCallSite, merge_notes
 from .core.risk import (
     DANGEROUS_IMPORTS,
     LEVEL_NOT_ASSESSED,
@@ -122,6 +130,16 @@ _WDF_STRUCT_NAME = "WDFFUNCTIONS"
 _INTRINSIC_SCAN_FUNCTIONS = 50_000
 _INTRINSIC_SCAN_INSTRUCTIONS = 5_000_000
 _MAX_INTRINSIC_SITES = 4096
+#: Converted IL nodes the :class:`ILConverter` cache may keep alive (a miss re-converts deterministically).
+_CACHE_NODE_LIMIT = 4_000_000
+#: Code references read when collecting the functions that use an address.
+_MAX_CODE_REFS = 100_000
+#: Limits of a stored report (``TriageReport.from_dict``) that the analysis keeps to.
+_MAX_REPORT_NAME = 512
+_MAX_REPORT_ENTRY_POINTS = 64
+_MAX_REPORT_HANDLERS = 256
+#: :func:`remove_annotations` polls its progress/cancel callbacks every this many log rows.
+_REMOVE_POLL_ROWS = 256
 
 #: Imports that mark drivers whose I/O entry points are registered with a class library.
 _FRAMEWORK_NOTES: Tuple[Tuple[str, str], ...] = (
@@ -226,6 +244,7 @@ class ILConverter:
         self._truncated = False
         self._names: Dict[int, str] = {}
         self._cache: Dict[Tuple[str, int], Optional[ILFunction]] = {}
+        self._cached_nodes = 0  # IL nodes held by the trees in ``_cache``
 
     # ----------------------------------------------------------------- symbols
     def symbol_name(self, address: int) -> str:
@@ -353,6 +372,7 @@ class ILConverter:
         if key in self._cache:
             return self._cache[key]
         result: Optional[ILFunction] = None
+        used = 0
         try:
             il = func.mlil if level == "mlil" else func.hlil
         except Exception:
@@ -377,8 +397,12 @@ class ILConverter:
             name = _attr(func, "name", "")
             result = ILFunction(start, name if isinstance(name, str) else "", self._params(func), tuple(body),
                                 level, self._truncated)
-        if len(self._cache) < 50_000:
+            used = max(0, self.max_nodes - self._budget)
+        # Bound what the cache keeps alive: a tree is cached only while the cached trees stay under
+        # _CACHE_NODE_LIMIT nodes (a cache miss re-converts the function, with the same result).
+        if len(self._cache) < 50_000 and (result is None or self._cached_nodes + used <= _CACHE_NODE_LIMIT):
             self._cache[key] = result
+            self._cached_nodes += used
         return result
 
     def mlil_function(self, func: Any) -> Optional[ILFunction]:
@@ -539,12 +563,17 @@ def _is_code_address(bv: Any, address: int) -> bool:
     return False
 
 
-def find_wdf_bind_info(bv: Any, pointer_size: int, image_base: int) -> Optional[Tuple[int, WdfBindInfo]]:
-    """Locate the client's ``WDF_BIND_INFO`` via the ``L"KmdfLibrary"`` component string."""
+def find_wdf_bind_info(bv: Any, pointer_size: int, image_base: int,
+                       check: Optional[Callable[[], None]] = None) -> Optional[Tuple[int, WdfBindInfo]]:
+    """Locate the client's ``WDF_BIND_INFO`` via the ``L"KmdfLibrary"`` component string.
+
+    ``check`` is called between regions and between search windows; it may raise to cancel."""
     blobs: List[Tuple[int, bytes]] = []
     total = 0
     components: List[int] = []
     for start, length in _regions(bv):
+        if check is not None:
+            check()
         size = min(length, _PER_REGION_BYTES)
         if total + size > _TOTAL_SCAN_BYTES:
             break
@@ -553,13 +582,15 @@ def find_wdf_bind_info(bv: Any, pointer_size: int, image_base: int) -> Optional[
         if not data:
             continue
         blobs.append((start, data))
-        for offset in find_utf16_string(data, KMDF_COMPONENT_NAME, max_hits=8):
+        for offset in find_utf16_string(data, KMDF_COMPONENT_NAME, max_hits=8, check=check):
             components.append(start + offset)
     for component in components:
         for start, data in blobs:
+            if check is not None:
+                check()
             try:
                 hits = scan_wdf_bind_info(data, base_va=start, pointer_size=pointer_size, component_va=component,
-                                          image_base=image_base, max_results=4)
+                                          image_base=image_base, max_results=4, check=check)
             except ParseError:
                 continue
             if hits:
@@ -568,26 +599,29 @@ def find_wdf_bind_info(bv: Any, pointer_size: int, image_base: int) -> Optional[
 
 
 def _functions_referencing(bv: Any, address: int, limit: int) -> List[Any]:
+    """The lowest-addressed ``limit`` functions referencing ``address`` (sorted before capping, so the
+    choice does not depend on the order in which Binary Ninja returns the references)."""
     found: Dict[int, Any] = {}
     try:
-        for ref in bv.get_code_refs(address):
+        for count, ref in enumerate(bv.get_code_refs(address)):
+            if count >= _MAX_CODE_REFS:
+                break
             func = _attr(ref, "function")
             start = _int(_attr(func, "start", -1))
             if func is not None and start >= 0:
                 found.setdefault(start, func)
-            if len(found) >= limit:
-                break
     except Exception:
         pass
-    return [found[key] for key in sorted(found)]
+    return [found[key] for key in sorted(found)][:limit]
 
 
 def _all_functions(bv: Any, limit: int) -> List[Any]:
+    """The lowest-addressed ``limit`` functions of the view (sorted before capping)."""
     try:
-        funcs = list(bv.functions)[:limit]
+        funcs = list(bv.functions)
     except Exception:
         return []
-    return sorted(funcs, key=lambda f: _int(_attr(f, "start", 0)))
+    return sorted(funcs, key=lambda f: _int(_attr(f, "start", 0)))[:limit]
 
 
 def _function_name(func: Any) -> str:
@@ -637,6 +671,8 @@ class _Context:
     guards: Set[int] = field(default_factory=set)
     wdf_cache: Dict[int, Tuple[WdfCall, ...]] = field(default_factory=dict)
     created: List[int] = field(default_factory=list)
+    #: ``(region start, table)`` found by the data-section table scan (run once per analysis)
+    scanned_tables: Optional[List[Tuple[int, Any]]] = None
 
     def check(self, message: str = "") -> None:
         if self.cancelled is not None:
@@ -686,7 +722,7 @@ def _expand_stores(ctx: _Context, func: Any, param_index: int, depth: int, activ
         return []
     if ir.truncated:
         ctx.notes.append(f"IL of function at 0x{start:x} exceeded the node budget and was truncated "
-                         f"(raise driverTriage.maxIlNodes).")
+                         f"(raise driver_triage.maxIlNodes).")
     active.add(key)
     try:
         scan = scan_driver_object_stores(ir, param_index, ctx.pointer_size)
@@ -892,28 +928,40 @@ def _table_sites(ctx: _Context, spec: _Spec, tables: Sequence[Tuple[int, Any]]) 
     return sites
 
 
+def _scanned_tables(ctx: _Context) -> List[Tuple[int, Any]]:
+    """``{code, handler}`` arrays in the view's non-code sections.  The scan does not depend
+    on the handler, so it runs once per analysis (cached in ``ctx``); it can be cancelled."""
+    if ctx.scanned_tables is None:
+        found: List[Tuple[int, Any]] = []
+        total = 0
+        for start, length in _regions(ctx.bv, code=False):
+            ctx.check()
+            size = min(length, 4 * 1024 * 1024)
+            if total + size > 16 * 1024 * 1024:
+                break
+            total += size
+            data = _read(ctx.bv, start, size)
+            if not data:
+                continue
+            try:
+                tables = scan_ioctl_tables(data, start, ctx.pointer_size,
+                                           lambda a: _get_function_at(ctx.bv, a) is not None, check=ctx.check)
+            except ParseError:
+                continue
+            found.extend((start, table) for table in tables)
+        ctx.scanned_tables = found
+    return ctx.scanned_tables
+
+
 def _scan_tables_fallback(ctx: _Context, spec: _Spec) -> List[IoctlSite]:
-    """Look for ``{code, handler}`` arrays in read-only data when nothing else was found."""
+    """Look for ``{code, handler}`` arrays in data sections when nothing else was found."""
     sites: List[IoctlSite] = []
-    total = 0
-    for start, length in _regions(ctx.bv, code=False):
-        size = min(length, 4 * 1024 * 1024)
-        if total + size > 16 * 1024 * 1024:
-            break
-        total += size
-        data = _read(ctx.bv, start, size)
-        if not data:
-            continue
-        try:
-            tables = scan_ioctl_tables(data, start, ctx.pointer_size, lambda a: _get_function_at(ctx.bv, a) is not None)
-        except ParseError:
-            continue
-        for table in tables:
-            ctx.notes.append(f"Possible IOCTL dispatch table at 0x{table.base:x} ({len(table.entries)} entries) found "
-                             f"by scanning data; it is not tied to a comparison in the handler.")
-            for entry in table.entries:
-                sites.append(IoctlSite(entry.code, entry.address, spec.address, "table", CONFIDENCE_MEDIUM, spec.major,
-                                       False, entry.handler, entry.handler))
+    for _start, table in _scanned_tables(ctx):
+        ctx.notes.append(f"Possible IOCTL dispatch table at 0x{table.base:x} ({len(table.entries)} entries) found "
+                         f"by scanning data; it is not tied to a comparison in the handler.")
+        for entry in table.entries:
+            sites.append(IoctlSite(entry.code, entry.address, spec.address, "table", CONFIDENCE_MEDIUM, spec.major,
+                                   False, entry.handler, entry.handler))
     return sites
 
 
@@ -927,13 +975,20 @@ def _analyze_spec(ctx: _Context, spec: _Spec, position: int = 1, total: int = 1)
         strict=ctx.options.strict_ioctl_filter, max_depth=ctx.options.max_call_depth,
         max_functions=ctx.options.max_functions, wdf_calls=ctx.wdf_names if ctx.wdf is not None else None,
         check=ctx.check,
+        # the traversal must cover what the converter produced (x2 for the TRUNCATED marker nodes)
+        max_nodes=max(MAX_TRAVERSAL_NODES, 2 * ctx.options.max_il_nodes),
     )
     if result.budget_hit:
         ctx.budget_hit = True
     for start in result.truncated:
         ctx.notes.append(f"IL of function at 0x{start:x} exceeded the node budget and was truncated; IOCTL codes and "
-                         f"handler facts from it may be incomplete (raise driverTriage.maxIlNodes).")
+                         f"handler facts from it may be incomplete (raise driver_triage.maxIlNodes).")
     selected = select_candidates(result.candidates, result.partials)
+    if selected.truncated:
+        numbers = len({use.value & 0xFFF for _, use in result.candidates if use.context == "function"})
+        ctx.notes.append(f"Function-number dispatch in the handler at 0x{spec.address:x}: {numbers} function numbers "
+                         f"x {len(selected.device_types)} device types exceeded {MAX_REBUILT} rebuilt codes; the rest "
+                         f"are not reported.")
     names = _function_names(ctx, sorted({start for start, _ in selected.uses}))
     sites: List[IoctlSite] = []
     for start, use in selected.uses:
@@ -941,7 +996,7 @@ def _analyze_spec(ctx: _Context, spec: _Spec, position: int = 1, total: int = 1)
         if confidence is None:
             continue
         sites.append(IoctlSite(use.value, use.address, start, use.context, confidence, spec.major, use.derived,
-                               use.handler, use.callee, use.branch, names.get(start, "")))
+                               use.handler, use.callee, use.branch, names.get(start, "")[:_MAX_REPORT_NAME]))
     sites.extend(_table_sites(ctx, spec, result.tables))
     if not sites and not result.tables and selected.mode == "heuristic":
         sites.extend(_scan_tables_fallback(ctx, spec))
@@ -1010,6 +1065,7 @@ def _runtime_routines(ctx: _Context, init_texts: Sequence[str], imports: Sequenc
     total = 0
     blobs = []
     for start, length in _regions(ctx.bv, code=False) or _regions(ctx.bv):
+        ctx.check()
         size = min(length, _PER_REGION_BYTES)
         if total + size > _TOTAL_SCAN_BYTES:
             break
@@ -1020,8 +1076,10 @@ def _runtime_routines(ctx: _Context, init_texts: Sequence[str], imports: Sequenc
     for name in DANGEROUS_IMPORTS:
         if name in found or name in imports:
             continue
+        ctx.check()
         for data in blobs:
-            if find_utf16_string(data, name, max_hits=1):
+            # windowed search: no single C-level find over a whole region, and cancellable between windows
+            if find_utf16_string(data, name, max_hits=1, check=ctx.check):
                 found.add(name)
                 break
     return sorted(found)
@@ -1159,7 +1217,7 @@ def analyze_view(
 
     # KMDF binding, function-table calls and registered callbacks.
     ctx.check("looking for KMDF bindings")
-    wdf_hit = find_wdf_bind_info(bv, pointer_size, image_base)
+    wdf_hit = find_wdf_bind_info(bv, pointer_size, image_base, check=ctx.check)
     wdf = wdf_hit[1] if wdf_hit else None
     ctx.wdf = wdf
     callbacks: List[CallbackEntry] = []
@@ -1212,7 +1270,8 @@ def analyze_view(
     modes: Set[str] = set()
     method_unchecked = False
     for run in sorted(runs, key=lambda r: (r.spec.major, r.spec.framework, r.spec.address)):
-        handlers.append(HandlerInfo(run.spec.major, run.spec.address, _handler_label(run.name, run.spec.role),
+        handlers.append(HandlerInfo(run.spec.major, run.spec.address,
+                                    _handler_label(run.name, run.spec.role)[:_MAX_REPORT_NAME],
                                     run.facts, run.spec.framework))
         sites.extend(run.sites)
         handler_codes.setdefault(run.spec.address, set()).update(s.code for s in run.sites)
@@ -1276,19 +1335,33 @@ def analyze_view(
             view_name = raw_name.replace("\\", "/").rsplit("/", 1)[-1]
     if ctx.budget_hit:
         ctx.notes.append(f"Function budget of {options.max_functions} reached; results may be incomplete.")
+    # Keep to the limits of a stored report (TriageReport.from_dict), so Show/Export can read it back.
+    entry_points = tuple(_int(_attr(f, "start", 0)) for f in entries)
+    if len(entry_points) > _MAX_REPORT_ENTRY_POINTS:
+        ctx.notes.append(f"Only the first {_MAX_REPORT_ENTRY_POINTS} of {len(entry_points)} entry points are listed.")
+        entry_points = entry_points[:_MAX_REPORT_ENTRY_POINTS]
+    report_handlers = tuple(sorted(handlers, key=lambda h: (h.major, h.framework, h.address)))
+    if len(report_handlers) > _MAX_REPORT_HANDLERS:
+        ctx.notes.append(f"Only the first {_MAX_REPORT_HANDLERS} of {len(report_handlers)} control-code handlers are "
+                         f"listed (all of them were assessed).")
+        report_handlers = report_handlers[:_MAX_REPORT_HANDLERS]
+    if len(ordered_sites) > MAX_ITEMS:
+        ctx.notes.append(f"Only the first {MAX_ITEMS} of {len(ordered_sites)} IOCTL sites are listed (all of them were "
+                         f"assessed).")
+        ordered_sites = ordered_sites[:MAX_ITEMS]
     report = TriageReport(
         driver_model=model,
         pointer_size=pointer_size,
         image_base=image_base,
         view_name=view_name[-512:],
-        entry_points=tuple(_int(_attr(f, "start", 0)) for f in entries),
+        entry_points=entry_points,
         dispatch=dispatch,
         wdf=wdf,
         wdf_bind_info_address=wdf_hit[0] if wdf_hit else None,
         callbacks=tuple(sorted(set(callbacks), key=lambda c: (c.call_address, c.name, c.target))),
         wdf_calls=tuple(sorted(set(wdf_calls), key=lambda c: (c.address, c.index))),
         ioctls=ordered_sites,
-        handlers=tuple(sorted(handlers, key=lambda h: (h.major, h.framework, h.address))),
+        handlers=report_handlers,
         risk=risk,
         notes=merge_notes(ctx.notes),
         exposure=exposure,
@@ -1771,6 +1844,20 @@ def _load_log(bv: Any) -> AnnotationLog:
 
 
 def _store_log(bv: Any, log: AnnotationLog) -> None:
+    """Store ``log``, unless the stored one was written by a newer Driver Triage: overwriting it
+    would leave that release's annotations untracked (Remove Annotations could not delete them)."""
+    try:
+        raw = bv.query_metadata(ANNOTATIONS_KEY)
+    except Exception:
+        raw = None
+    if raw is not None:
+        try:
+            AnnotationLog.from_json(raw)
+        except NewerLogError:
+            _log("warn", "annotation log written by a newer Driver Triage; not overwritten")
+            return
+        except ParseError:
+            pass  # corrupt: replaced by the current log
     try:
         bv.store_metadata(ANNOTATIONS_KEY, log.to_json())
     except Exception as exc:
@@ -1905,12 +1992,15 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
         if options.remove_stale_annotations and not previous.is_empty:
             result.removed += _remove_stale(bv, previous, comments_log, highlights_log, tags_log, enums_log,
                                             previous.manual_comments)
+    # 'Comment IOCTL Constants Here' may have stored a line since the log was loaded: keep it too
+    latest = _load_log(bv)
     _store_log(bv, AnnotationLog(
         comments=tuple(dict.fromkeys(comments_log)), highlights=tuple(dict.fromkeys(highlights_log)),
         tags=tuple(dict.fromkeys(tags_log)), renames=tuple(dict.fromkeys(renames_log)),
         enums=tuple(dict.fromkeys(enums_log)),
         function_comments=tuple(dict.fromkeys(list(previous.function_comments) + function_comments_log)),
-        manual_comments=previous.manual_comments,  # requested comments are never stale
+        # requested comments are never stale
+        manual_comments=tuple(dict.fromkeys(previous.manual_comments + latest.manual_comments)),
     ))
     return result
 
@@ -1934,68 +2024,150 @@ def _remove_stale(bv: Any, previous: AnnotationLog, comments: Sequence[Tuple[int
         if (address, tag_type) not in current_tags and _remove_tag(bv, address, start, tag_type, kind):
             removed += 1
     current_enums = {(a, v) for a, _, v, _ in enums}
-    default = _attr(_attr(binaryninja, "IntegerDisplayType"), "DefaultIntegerDisplayType")
-    for address, start, value, operand in previous.enums:
-        func = _get_function_at(bv, start)
-        if (address, value) in current_enums or func is None or default is None:
-            continue
-        try:
-            func.set_int_display_type(address, value, operand, default)
+    for row in previous.enums:
+        if (row[0], row[2]) not in current_enums and _drop_enum(bv, row):
             removed += 1
-        except Exception:
-            continue
     return removed
 
 
-def remove_annotations(bv: Any) -> int:
+# One removal step per annotation-log row (``True`` when something was removed).
+
+
+def _drop_comment(bv: Any, row: Tuple[int, int, str]) -> bool:
+    address, start, text = row
+    return _remove_comment_line(bv, address, start, text)
+
+
+def _drop_highlight(bv: Any, row: Tuple[int, int]) -> bool:
+    address, start = row
+    return _clear_highlight(bv, address, start)
+
+
+def _drop_tag(bv: Any, row: Tuple[int, int, str, str]) -> bool:
+    address, start, tag_type, kind = row
+    return _remove_tag(bv, address, start, tag_type, kind)
+
+
+def _drop_enum(bv: Any, row: Tuple[int, int, int, int]) -> bool:
+    address, start, value, operand = row
+    func = _get_function_at(bv, start)
+    default = _attr(_attr(binaryninja, "IntegerDisplayType"), "DefaultIntegerDisplayType")
+    if func is None or default is None:
+        return False
+    try:
+        func.set_int_display_type(address, value, operand, default)
+        return True
+    except Exception:
+        return False
+
+
+def _drop_manual_comment(bv: Any, row: Tuple[int, int, str]) -> bool:
+    try:
+        return _drop_comment(bv, row)
+    except Exception:
+        return False
+
+
+def _drop_function_comment(bv: Any, row: Tuple[int, str]) -> bool:
+    address, text = row
+    func = _get_function_at(bv, address)
+    existing = _attr(func, "comment") if func is not None else None
+    if not isinstance(existing, str) or text not in existing.splitlines():
+        return False
+    try:
+        func.comment = "\n".join(line for line in existing.splitlines() if line != text)
+        return True
+    except Exception:
+        return False
+
+
+def _drop_rename(bv: Any, row: Tuple[int, str]) -> bool:
+    address, name = row
+    func = _get_function_at(bv, address)
+    if func is None or _function_name(func) != name:
+        return False  # renamed by the user since: kept
+    undefine = _attr(bv, "undefine_user_symbol")
+    symbol = _attr(func, "symbol")
+    try:
+        if callable(undefine) and symbol is not None:
+            undefine(symbol)
+        else:
+            func.name = ""
+        return True
+    except Exception:
+        return False
+
+
+#: Annotation-log fields in removal order, with the step that removes one row.
+_REMOVAL_STEPS: Tuple[Tuple[str, Callable[[Any, Any], bool]], ...] = (
+    ("comments", _drop_comment), ("highlights", _drop_highlight), ("tags", _drop_tag), ("enums", _drop_enum),
+    ("manual_comments", _drop_manual_comment), ("function_comments", _drop_function_comment),
+    ("renames", _drop_rename),
+)
+
+
+def remove_annotations(bv: Any, progress: Optional[ProgressFn] = None, cancelled: Optional[CancelFn] = None) -> int:
     """Remove every comment line (including those of *Comment IOCTL Constants
     Here*), highlight, tag and enum display Driver Triage added, and restore the
     default names of functions it renamed (if the user did not rename them since).
     Applied prototypes, the ``DRIVER_TRIAGE_IOCTL`` and ``WDFFUNCTIONS`` types and the
     ``WdfFunctions_01xxx`` symbol are kept.  Returns the number of items removed
-    (one undo action)."""
+    (one undo action).
+
+    ``progress`` and ``cancelled`` are polled every :data:`_REMOVE_POLL_ROWS` log rows.
+    On cancellation the removal stops, what was done stays (one undo action) and the
+    stored log keeps exactly the rows not processed yet, so a later call finishes the job."""
     log = _load_log(bv)
     if log.is_empty:
         return 0
     removed = 0
+    total = sum(len(getattr(log, key)) for key, _ in _REMOVAL_STEPS)
+    processed = 0
+    done: Dict[str, int] = {key: 0 for key, _ in _REMOVAL_STEPS}
+    stopped = False
     with _undo_scope(bv):
-        removed += _remove_stale(bv, log, (), (), (), ())
-        for address, start, text in log.manual_comments:
-            try:
-                if _remove_comment_line(bv, address, start, text):
+        for key, step in _REMOVAL_STEPS:
+            for row in getattr(log, key):
+                if not processed % _REMOVE_POLL_ROWS:
+                    if progress is not None:
+                        try:
+                            progress(f"removing annotations ({processed}/{total})")
+                        except Exception:
+                            pass
+                    if cancelled is not None and _cancel_requested(cancelled):
+                        stopped = True
+                        break
+                if step(bv, row):
                     removed += 1
-            except Exception:
-                continue
-        for address, text in log.function_comments:
-            func = _get_function_at(bv, address)
-            existing = _attr(func, "comment") if func is not None else None
-            if isinstance(existing, str) and text in existing.splitlines():
-                try:
-                    func.comment = "\n".join(line for line in existing.splitlines() if line != text)
-                    removed += 1
-                except Exception:
-                    pass
-        for address, name in log.renames:
-            func = _get_function_at(bv, address)
-            if func is None or _function_name(func) != name:
-                continue
-            undefine = _attr(bv, "undefine_user_symbol")
-            symbol = _attr(func, "symbol")
-            try:
-                if callable(undefine) and symbol is not None:
-                    undefine(symbol)
-                else:
-                    func.name = ""
-                removed += 1
-            except Exception:
-                continue
-    _store_log(bv, AnnotationLog())
+                done[key] += 1
+                processed += 1
+            if stopped:
+                break
+    if stopped:
+        _store_log(bv, AnnotationLog(**{key: getattr(log, key)[done[key]:] for key, _ in _REMOVAL_STEPS}))
+    else:
+        _store_log(bv, AnnotationLog())
     return removed
 
 
-def store_report(bv: Any, report: TriageReport) -> bool:
+def _cancel_requested(cancelled: CancelFn) -> bool:
     try:
-        bv.store_metadata(METADATA_KEY, report.to_json())
+        return bool(cancelled())
+    except Exception:
+        return False
+
+
+def store_report(bv: Any, report: TriageReport) -> bool:
+    """Store ``report`` in the view's metadata.  A report that could not be read back
+    (``TriageReport.from_json``) is not stored; the error names the reason."""
+    text = report.to_json()
+    try:
+        TriageReport.from_json(text)
+    except ParseError as exc:
+        _log("error", f"the report was not stored because it could not be read back: {exc}")
+        return False
+    try:
+        bv.store_metadata(METADATA_KEY, text)
         return True
     except Exception as exc:
         _log("warn", f"could not store report metadata: {exc!r}")

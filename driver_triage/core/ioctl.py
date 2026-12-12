@@ -1,6 +1,6 @@
 """Windows I/O control code (``CTL_CODE``) decoding, encoding and triage heuristics.
 
-Layout of a control code (``devioctl.h`` / "Defining I/O Control Codes")::
+Layout of a control code (Microsoft's public "Defining I/O Control Codes" documentation)::
 
     31     30..16       15..14   13     12..2       1..0
     Common DeviceType   Access   Custom Function    Method
@@ -9,6 +9,10 @@ Layout of a control code (``devioctl.h`` / "Defining I/O Control Codes")::
 ``(DeviceType << 16) | (Access << 14) | (Function << 2) | Method``.
 The *Common* bit (bit 31) marks a vendor-assigned device type (>= 0x8000) and the
 *Custom* bit (bit 13) marks a vendor-assigned function code (>= 0x800).
+
+The device-type names (``DEVICE_TYPE_NAMES``, ``DEVICE_TYPE_ALIASES``) and the names of
+documented control codes (``KNOWN_IOCTL_NAMES``) come from :mod:`.ioctl_names`, which is
+generated from Microsoft's MIT-licensed windows-sys crate (see PROVENANCE.md).
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from types import MappingProxyType
 from typing import Dict, List, Mapping, Optional, Tuple, Union
 
 from .errors import ParseError
-from .ioctl_names import KNOWN_IOCTL_NAMES
+from .ioctl_names import DEVICE_TYPE_ALIASES, DEVICE_TYPE_NAMES, KNOWN_IOCTL_NAMES
 
 __all__ = [
     "METHOD_BUFFERED", "METHOD_IN_DIRECT", "METHOD_OUT_DIRECT", "METHOD_NEITHER",
@@ -64,124 +68,6 @@ ACCESS_NAMES: Dict[int, str] = {
     FILE_READ_ACCESS: "FILE_READ_ACCESS",
     FILE_WRITE_ACCESS: "FILE_WRITE_ACCESS",
     FILE_READ_ACCESS | FILE_WRITE_ACCESS: "FILE_READ_ACCESS | FILE_WRITE_ACCESS",
-}
-
-# FILE_DEVICE_* generated from Windows Kits 10.0.28000.0/shared/devioctl.h
-DEVICE_TYPE_NAMES: Dict[int, str] = {
-    0x0001: "FILE_DEVICE_BEEP",
-    0x0002: "FILE_DEVICE_CD_ROM",
-    0x0003: "FILE_DEVICE_CD_ROM_FILE_SYSTEM",
-    0x0004: "FILE_DEVICE_CONTROLLER",
-    0x0005: "FILE_DEVICE_DATALINK",
-    0x0006: "FILE_DEVICE_DFS",
-    0x0007: "FILE_DEVICE_DISK",
-    0x0008: "FILE_DEVICE_DISK_FILE_SYSTEM",
-    0x0009: "FILE_DEVICE_FILE_SYSTEM",
-    0x000A: "FILE_DEVICE_INPORT_PORT",
-    0x000B: "FILE_DEVICE_KEYBOARD",
-    0x000C: "FILE_DEVICE_MAILSLOT",
-    0x000D: "FILE_DEVICE_MIDI_IN",
-    0x000E: "FILE_DEVICE_MIDI_OUT",
-    0x000F: "FILE_DEVICE_MOUSE",
-    0x0010: "FILE_DEVICE_MULTI_UNC_PROVIDER",
-    0x0011: "FILE_DEVICE_NAMED_PIPE",
-    0x0012: "FILE_DEVICE_NETWORK",
-    0x0013: "FILE_DEVICE_NETWORK_BROWSER",
-    0x0014: "FILE_DEVICE_NETWORK_FILE_SYSTEM",
-    0x0015: "FILE_DEVICE_NULL",
-    0x0016: "FILE_DEVICE_PARALLEL_PORT",
-    0x0017: "FILE_DEVICE_PHYSICAL_NETCARD",
-    0x0018: "FILE_DEVICE_PRINTER",
-    0x0019: "FILE_DEVICE_SCANNER",
-    0x001A: "FILE_DEVICE_SERIAL_MOUSE_PORT",
-    0x001B: "FILE_DEVICE_SERIAL_PORT",
-    0x001C: "FILE_DEVICE_SCREEN",
-    0x001D: "FILE_DEVICE_SOUND",
-    0x001E: "FILE_DEVICE_STREAMS",
-    0x001F: "FILE_DEVICE_TAPE",
-    0x0020: "FILE_DEVICE_TAPE_FILE_SYSTEM",
-    0x0021: "FILE_DEVICE_TRANSPORT",
-    0x0022: "FILE_DEVICE_UNKNOWN",
-    0x0023: "FILE_DEVICE_VIDEO",
-    0x0024: "FILE_DEVICE_VIRTUAL_DISK",
-    0x0025: "FILE_DEVICE_WAVE_IN",
-    0x0026: "FILE_DEVICE_WAVE_OUT",
-    0x0027: "FILE_DEVICE_8042_PORT",
-    0x0028: "FILE_DEVICE_NETWORK_REDIRECTOR",
-    0x0029: "FILE_DEVICE_BATTERY",
-    0x002A: "FILE_DEVICE_BUS_EXTENDER",
-    0x002B: "FILE_DEVICE_MODEM",
-    0x002C: "FILE_DEVICE_VDM",
-    0x002D: "FILE_DEVICE_MASS_STORAGE",
-    0x002E: "FILE_DEVICE_SMB",
-    0x002F: "FILE_DEVICE_KS",
-    0x0030: "FILE_DEVICE_CHANGER",
-    0x0031: "FILE_DEVICE_SMARTCARD",
-    0x0032: "FILE_DEVICE_ACPI",
-    0x0033: "FILE_DEVICE_DVD",
-    0x0034: "FILE_DEVICE_FULLSCREEN_VIDEO",
-    0x0035: "FILE_DEVICE_DFS_FILE_SYSTEM",
-    0x0036: "FILE_DEVICE_DFS_VOLUME",
-    0x0037: "FILE_DEVICE_SERENUM",
-    0x0038: "FILE_DEVICE_TERMSRV",
-    0x0039: "FILE_DEVICE_KSEC",
-    0x003A: "FILE_DEVICE_FIPS",
-    0x003B: "FILE_DEVICE_INFINIBAND",
-    0x003E: "FILE_DEVICE_VMBUS",
-    0x003F: "FILE_DEVICE_CRYPT_PROVIDER",
-    0x0040: "FILE_DEVICE_WPD",
-    0x0041: "FILE_DEVICE_BLUETOOTH",
-    0x0042: "FILE_DEVICE_MT_COMPOSITE",
-    0x0043: "FILE_DEVICE_MT_TRANSPORT",
-    0x0044: "FILE_DEVICE_BIOMETRIC",
-    0x0045: "FILE_DEVICE_PMI",
-    0x0046: "FILE_DEVICE_EHSTOR",
-    0x0047: "FILE_DEVICE_DEVAPI",
-    0x0048: "FILE_DEVICE_GPIO",
-    0x0049: "FILE_DEVICE_USBEX",
-    0x0050: "FILE_DEVICE_CONSOLE",
-    0x0051: "FILE_DEVICE_NFP",
-    0x0052: "FILE_DEVICE_SYSENV",
-    0x0053: "FILE_DEVICE_VIRTUAL_BLOCK",
-    0x0054: "FILE_DEVICE_POINT_OF_SERVICE",
-    0x0055: "FILE_DEVICE_STORAGE_REPLICATION",
-    0x0056: "FILE_DEVICE_TRUST_ENV",
-    0x0057: "FILE_DEVICE_UCM",
-    0x0058: "FILE_DEVICE_UCMTCPCI",
-    0x0059: "FILE_DEVICE_PERSISTENT_MEMORY",
-    0x005A: "FILE_DEVICE_NVDIMM",
-    0x005B: "FILE_DEVICE_HOLOGRAPHIC",
-    0x005C: "FILE_DEVICE_SDFXHCI",
-    0x005D: "FILE_DEVICE_UCMUCSI",
-    0x005E: "FILE_DEVICE_PRM",
-    0x005F: "FILE_DEVICE_EVENT_COLLECTOR",
-    0x0060: "FILE_DEVICE_USB4",
-    0x0061: "FILE_DEVICE_SOUNDWIRE",
-    0x0062: "FILE_DEVICE_FABRIC_NVME",
-    0x0063: "FILE_DEVICE_SVM",
-    0x0064: "FILE_DEVICE_HARDWARE_ACCELERATOR",
-    0x0065: "FILE_DEVICE_I3C",
-    0x0066: "FILE_DEVICE_MULTITIER_MEMORY",
-    0x0067: "FILE_DEVICE_CXL_TYPE3",
-}
-
-# Other device-type spellings used by Windows SDK/WDK headers (IOCTL_*_BASE,
-# *CONTROLTYPE).  0x4D and 0x6D have no FILE_DEVICE_* name of their own.
-DEVICE_TYPE_ALIASES: Dict[int, Tuple[str, ...]] = {
-    0x0002: ("IOCTL_CDROM_BASE",),
-    0x0004: ("IOCTL_SCSI_BASE", "IOCTL_PCMCIA_BASE", "IOCTL_SDBUS_BASE"),
-    0x0007: ("IOCTL_DISK_BASE",),
-    0x0016: ("IOCTL_PAR_BASE",),
-    0x001F: ("IOCTL_TAPE_BASE",),
-    0x0022: ("IOCTL_LAMP_BASE",),
-    0x002D: ("IOCTL_STORAGE_BASE",),
-    0x0030: ("IOCTL_CHANGER_BASE",),
-    0x0033: ("IOCTL_DVD_BASE",),
-    0x004D: ("MOUNTDEVCONTROLTYPE",),
-    0x0053: ("VOLSNAPCONTROLTYPE",),
-    0x0056: ("IOCTL_VOLUME_BASE",),
-    0x0059: ("IOCTL_SCMBUS_BASE",),
-    0x006D: ("MOUNTMGRCONTROLTYPE",),
 }
 
 CONFIDENCE_HIGH = "high"
@@ -512,7 +398,7 @@ _SYMBOL_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 def ioctl_symbol(code: int) -> str:
     """C identifier for ``code``: its SDK name, or ``IOCTL_<CODE>`` for vendor and
-    shared-range codes (a vendor ``0x0022000C`` is not ``IOCTL_LAMP_SET_MODE``)."""
+    shared-range codes (a vendor ``0x00220030`` is not ``IOCTL_USBPRINT_GET_LPT_STATUS``)."""
     _check_field(code, "ioctl code", _MAX_CODE)
     name = known_ioctl_name(code)
     if name is not None and _SYMBOL_RE.match(name):

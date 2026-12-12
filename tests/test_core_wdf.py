@@ -1,18 +1,23 @@
 """KMDF tests.
 
-* Function-table indices: compiled ``<Name>TableIndex`` values (MSVC 14.51 on the
-  WDK ``wdf/kmdf/1.15`` and ``1.35`` headers) and ``WdfFunctionTableNumEntries``
-  of every installed KMDF header version.
-* ``WDF_BIND_INFO`` vectors: the raw ``.data`` initialisers of ``WdfBindInfo`` and
-  their relocation offsets/targets, extracted from the WDK ``WdfDriverEntry.lib``
-  stubs (x64/x86/ARM64).  Relocations are applied here as a loader would.
-* Config-structure callback offsets: ``offsetof`` from the same MSVC runs.
+* Function-table indices and ``WdfFunctionTableNumEntries``: the public KMDF
+  headers (``src/publicinc/wdf/kmdf/<version>/wdffuncenum.h``) of Microsoft's
+  MIT-licensed Windows-Driver-Frameworks project, from which
+  ``driver_triage/core/wdf_functions.py`` is generated.
+* ``WDF_BIND_INFO`` vectors: synthetic structures built here with ``struct``
+  from the public ``WDF_BIND_INFO``/``WDF_BIND_INFO2`` definitions (``fxldr.h``
+  of the same project) and natural alignment, with pointers filled in as a
+  loader would relocate them.  No bytes of any compiled library are used.
+* Config-structure callback offsets: from the public structure definitions.
 """
 
 from __future__ import annotations
 
+import struct
+
 import pytest
 
+from driver_triage.core import wdf as wdf_module
 from driver_triage.core.errors import ParseError
 from driver_triage.core.wdf import (
     KMDF_COMPONENT_NAME,
@@ -42,87 +47,61 @@ from driver_triage.core.wdf import (
 )
 from driver_triage.core.wdf_functions import KMDF_FUNCTION_NAMES
 
-# (arch, version, raw initialiser hex, [(offset, relocation target)]) from WdfDriverEntry.lib
-STUB_VECTORS = [
-    ("x64", "1.15", "30000000000000000000000000000000010000000f00000000000000bc01000000000000000000000000000000000000",
-     [(8, "Component"), (32, "WdfFunctions_01015")]),
-    ("x64", "1.23", "30000000000000000000000000000000010000001700000000000000c301000000000000000000000000000000000000",
-     [(8, "Component"), (32, "WdfFunctions_01023")]),
-    ("x64", "1.25", "58000000000000000000000000000000010000001900000000000000c501" + "00" * 0x3A,
-     [(8, "Component"), (32, "WdfFunctions_01025"), (48, "WdfMinimumVersionRequired"),
-      (56, "WdfClientVersionHigherThanFramework"), (64, "WdfFunctionCount"), (72, "WdfStructureCount"),
-      (80, "WdfStructures")]),
-    ("x64", "1.33", "58000000000000000000000000000000010000002100000000000000ca01" + "00" * 0x3A,
-     [(8, "Component"), (32, "WdfFunctions_01033"), (48, "WdfMinimumVersionRequired"),
-      (56, "WdfClientVersionHigherThanFramework"), (64, "WdfFunctionCount"), (72, "WdfStructureCount"),
-      (80, "WdfStructures")]),
-    ("x64", "1.35", "58000000000000000000000000000000010000002300000000000000ca01" + "00" * 0x3A,
-     [(8, "Component"), (32, "WdfFunctions_01035"), (48, "WdfMinimumVersionRequired"),
-      (56, "WdfClientVersionHigherThanFramework"), (64, "WdfFunctionCount"), (72, "WdfStructureCount"),
-      (80, "WdfStructures")]),
-    ("x86", "1.15", "2000000000000000010000000f00000000000000bc0100000000000000000000",
-     [(4, "Component"), (24, "WdfFunctions_01015")]),
-    ("x86", "1.23", "2000000000000000010000001700000000000000c30100000000000000000000",
-     [(4, "Component"), (24, "WdfFunctions_01023")]),
-    ("x86", "1.25", "3400000000000000010000001900000000000000c501" + "00" * 0x1E,
-     [(4, "Component"), (24, "WdfFunctions_01025"), (32, "WdfMinimumVersionRequired"),
-      (36, "WdfClientVersionHigherThanFramework"), (40, "WdfFunctionCount"), (44, "WdfStructureCount"),
-      (48, "WdfStructures")]),
-    ("x86", "1.33", "3400000000000000010000002100000000000000ca01" + "00" * 0x1E,
-     [(4, "Component"), (24, "WdfFunctions_01033"), (32, "WdfMinimumVersionRequired"),
-      (36, "WdfClientVersionHigherThanFramework"), (40, "WdfFunctionCount"), (44, "WdfStructureCount"),
-      (48, "WdfStructures")]),
-    ("x86", "1.35", "3400000000000000010000002300000000000000ca01" + "00" * 0x1E,
-     [(4, "Component"), (24, "WdfFunctions_01035"), (32, "WdfMinimumVersionRequired"),
-      (36, "WdfClientVersionHigherThanFramework"), (40, "WdfFunctionCount"), (44, "WdfStructureCount"),
-      (48, "WdfStructures")]),
-    ("arm64", "1.15", "30000000000000000000000000000000010000000f00000000000000bc01000000000000000000000000000000000000",
-     [(8, "Component"), (32, "WdfFunctions_01015")]),
-    ("arm64", "1.35", "58000000000000000000000000000000010000002300000000000000ca01" + "00" * 0x3A,
-     [(8, "Component"), (32, "WdfFunctions_01035"), (48, "WdfMinimumVersionRequired"),
-      (56, "WdfClientVersionHigherThanFramework"), (64, "WdfFunctionCount"), (72, "WdfStructureCount"),
-      (80, "WdfStructures")]),
+#: (architecture, KMDF version) of the synthetic vectors; clients of KMDF 1.25 and later
+#: carry the extended ``WDF_BIND_INFO2``.
+BIND_CASES = [
+    ("x64", "1.15"), ("x64", "1.23"), ("x64", "1.25"), ("x64", "1.33"),
+    ("x86", "1.15"), ("x86", "1.23"), ("x86", "1.25"), ("x86", "1.33"),
+    ("arm64", "1.15"), ("arm64", "1.33"),
 ]
 
 IMAGE_BASE = {8: 0x140000000, 4: 0x10000}
-TARGETS = {
-    "Component": 0x3000, "WdfMinimumVersionRequired": 0x5010, "WdfClientVersionHigherThanFramework": 0x5018,
-    "WdfFunctionCount": 0x5020, "WdfStructureCount": 0x5028, "WdfStructures": 0x5030,
-}
+COMPONENT_RVA = 0x3000
+TABLE_RVA = 0x5000
+#: RVAs of the five globals ``WDF_BIND_INFO2`` points at (MinimumVersionRequired,
+#: ClientVersionHigherThanFramework, FuncCountPtr, StructCountPtr, StructTable).
+EXTENDED_RVAS = (0x5010, 0x5018, 0x5020, 0x5028, 0x5030)
 
 
-def _relocate(raw: bytes, relocs, pointer_size: int, base: int) -> bytes:
-    data = bytearray(raw)
-    for offset, target in relocs:
-        rva = 0x5000 if target.startswith("WdfFunctions_") else TARGETS[target]
-        data[offset:offset + pointer_size] = (base + rva).to_bytes(pointer_size, "little")
-    return bytes(data)
+def _synthetic_bind_info(pointer_size: int, major: int, minor: int, base: int) -> bytes:
+    """``WDF_BIND_INFO`` (``WDF_BIND_INFO2`` for KMDF >= 1.25) as a relocated image holds it:
+    ``ULONG Size; PWCHAR Component; WDF_VERSION {ULONG Major, Minor, Build}; ULONG FuncCount;
+    WDFFUNC* FuncTable; PVOID Module`` [+ five pointers], naturally aligned."""
+    extended = minor >= 25
+    pointer = "Q" if pointer_size == 8 else "I"
+    pad = "4x" if pointer_size == 8 else ""      # Component is pointer-aligned
+    layout = "<I" + pad + pointer + "IIII" + pointer + pointer + (pointer * 5 if extended else "")
+    size = struct.calcsize(layout)
+    values = [size, base + COMPONENT_RVA, major, minor, 0, KMDF_FUNCTION_COUNTS[(major, minor)],
+              base + TABLE_RVA, 0]
+    if extended:
+        values.extend(base + rva for rva in EXTENDED_RVAS)
+    return struct.pack(layout, *values)
 
 
-@pytest.mark.parametrize("arch,version,raw_hex,relocs", STUB_VECTORS)
-def test_bind_info_from_wdk_stub_vectors(arch, version, raw_hex, relocs):
+@pytest.mark.parametrize("arch,version", BIND_CASES)
+def test_bind_info_from_public_layout(arch, version):
     pointer_size = 4 if arch == "x86" else 8
     base = IMAGE_BASE[pointer_size]
-    raw = bytes.fromhex(raw_hex)
     major, minor = (int(x) for x in version.split("."))
-    assert len(raw) == raw[0]  # Size == sizeof(WDF_BIND_INFO) as compiled
-    data = _relocate(raw, relocs, pointer_size, base)
+    data = _synthetic_bind_info(pointer_size, major, minor, base)
+    expected_size = (WDF_BIND_INFO_EXTENDED_SIZE if minor >= 25 else WDF_BIND_INFO_LEGACY_SIZE)[pointer_size]
+    assert len(data) == expected_size  # the public definition with natural alignment
     info = parse_wdf_bind_info(data, 0, pointer_size=pointer_size, image_base=base)
     assert info.version == WdfVersion(major, minor, 0)
     assert info.func_count == KMDF_FUNCTION_COUNTS[(major, minor)]
-    assert info.func_table_rva == 0x5000
-    assert info.func_table_va == base + 0x5000
-    assert info.component_va == base + 0x3000
+    assert info.func_table_rva == TABLE_RVA
+    assert info.func_table_va == base + TABLE_RVA
+    assert info.component_va == base + COMPONENT_RVA
     assert info.module_va == 0
-    assert info.size == len(raw)
+    assert info.size == len(data)
     assert info.pointer_size == pointer_size
     assert info.is_extended == (minor >= 25)
-    expected_symbol = [t for _, t in relocs if t.startswith("WdfFunctions_")][0]
-    assert info.functions_symbol_name == expected_symbol
+    assert info.functions_symbol_name == f"WdfFunctions_{major:02d}{minor:03d}"
     assert info.known_function_count == info.func_count
     if info.is_extended:
-        assert info.min_version_required_va == base + 0x5010
-        assert info.structures_va == base + 0x5030
+        assert info.min_version_required_va == base + EXTENDED_RVAS[0]
+        assert info.structures_va == base + EXTENDED_RVAS[-1]
     # build is the exact inverse of parse
     assert build_wdf_bind_info(info) == data
 
@@ -259,16 +238,76 @@ def test_find_utf16_string():
             find_utf16_string(data, bad)  # type: ignore[arg-type]
 
 
-COMPILED_INDICES = {
+def _reference_hits(blob, needle, max_hits=16):
+    hits, start = [], 0
+    while len(hits) < max_hits:
+        index = blob.find(needle, start)
+        if index < 0:
+            break
+        hits.append(index)
+        start = index + 2
+    return hits
+
+
+def _placements(size, needle, window):
+    """Needle offsets around every window boundary of a buffer of ``size`` bytes."""
+    offsets = {0, size - len(needle)}
+    for boundary in range(window, size, window):
+        offsets.update(boundary - len(needle) + k for k in range(len(needle) + 1))
+    return sorted(o for o in offsets if 0 <= o <= size - len(needle))
+
+
+@pytest.mark.parametrize("window", [64, None])  # a tiny window (exhaustive) and the real one
+def test_windowed_find_equals_one_whole_buffer_find(window, monkeypatch):
+    if window is not None:
+        monkeypatch.setattr(wdf_module, "SEARCH_WINDOW", window)
+    window = wdf_module.SEARCH_WINDOW
+    needle = (KMDF_COMPONENT_NAME + "\0").encode("utf-16-le")
+    size = 3 * window
+    for offset in _placements(size, needle, window):
+        buf = bytearray(b"\xAA" * size)
+        buf[offset:offset + len(needle)] = needle
+        blob = bytes(buf)
+        for start in (0, 1, max(0, offset - 1), offset, offset + 1, size - 1, size, size + 5):
+            assert wdf_module._find(blob, needle, start) == blob.find(needle, start), (offset, start)
+        assert find_utf16_string(blob, KMDF_COMPONENT_NAME) == _reference_hits(blob, needle) == [offset]
+    twice = bytearray(b"\xAA" * size)
+    for offset in (window - 4, 2 * window + 2):
+        twice[offset:offset + len(needle)] = needle
+    assert find_utf16_string(bytes(twice), KMDF_COMPONENT_NAME) == [window - 4, 2 * window + 2]
+
+
+def test_windowed_find_polls_check_between_windows(monkeypatch):
+    monkeypatch.setattr(wdf_module, "SEARCH_WINDOW", 1024)
+    blob = bytes(4 * 1024 + 10)
+    polls = []
+    assert find_utf16_string(blob, KMDF_COMPONENT_NAME, check=lambda: polls.append(1)) == []
+    assert len(polls) == 4  # after each full window that held no match
+
+    class Stop(Exception):
+        pass
+
+    def stop():
+        raise Stop()
+
+    with pytest.raises(Stop):
+        find_utf16_string(blob, KMDF_COMPONENT_NAME, check=stop)
+    with pytest.raises(Stop):
+        scan_wdf_bind_info(blob, base_va=0, pointer_size=8, check=stop)
+    assert find_utf16_string(blob[:100], KMDF_COMPONENT_NAME, check=stop) == []  # one window: never polled
+
+
+#: ``<Name>TableIndex`` values of the public KMDF headers.
+HEADER_INDICES = {
     "WdfDriverCreate": 116, "WdfDeviceCreate": 75, "WdfIoQueueCreate": 152, "WdfDeviceCreateSymbolicLink": 80,
     "WdfRequestRetrieveInputBuffer": 269, "WdfRequestComplete": 263, "WdfChildListCreate": 0,
     "WdfDeviceSetDeviceInterfaceStateEx": 457,
 }
 
 
-def test_function_table_matches_compiled_indices():
-    assert len(WDF_FUNCTION_TABLE) == 458 == KMDF_FUNCTION_COUNTS[(1, 35)]
-    for name, index in COMPILED_INDICES.items():
+def test_function_table_matches_header_indices():
+    assert len(WDF_FUNCTION_TABLE) == 458 == KMDF_FUNCTION_COUNTS[(1, 33)]
+    for name, index in HEADER_INDICES.items():
         assert WDF_FUNCTION_TABLE[index] == name
         assert wdf_function_index(name) == index
         assert wdf_function_name(index) == name
@@ -280,10 +319,12 @@ def test_function_table_matches_compiled_indices():
 def test_function_counts_per_version():
     assert KMDF_FUNCTION_COUNTS == {
         (1, 15): 444, (1, 17): 444, (1, 19): 446, (1, 21): 448, (1, 23): 451,
-        (1, 25): 453, (1, 27): 453, (1, 31): 458, (1, 33): 458, (1, 35): 458,
+        (1, 25): 453, (1, 27): 453, (1, 31): 458, (1, 33): 458,
     }
     assert kmdf_function_count(1, 15) == 444
     assert kmdf_function_count(1, 9) is None
+    # newer versions are not in the open-source headers the table comes from: the image's own FuncCount is used
+    assert kmdf_function_count(1, 35) is None
 
 
 def test_offsets_and_lookup_helpers():
@@ -331,7 +372,7 @@ def test_struct_definition():
         wdf_functions_struct_definition(1, "bad name")
 
 
-def test_config_callback_offsets_match_msvc():
+def test_config_callback_offsets_match_the_public_definitions():
     assert dict(WDF_IO_QUEUE_CONFIG_CALLBACKS[8]) == {
         "EvtIoDefault": 0x10, "EvtIoRead": 0x18, "EvtIoWrite": 0x20, "EvtIoDeviceControl": 0x28,
         "EvtIoInternalDeviceControl": 0x30, "EvtIoStop": 0x38, "EvtIoResume": 0x40, "EvtIoCanceledOnQueue": 0x48,
@@ -366,3 +407,6 @@ def test_bindinfo_properties():
     assert info.known_function_count is None
     assert info.usable_function_count == len(KMDF_FUNCTION_NAMES)
     assert not info.is_extended
+    # a version newer than those headers is named as far as its own FuncCount and the table reach
+    newer = WdfBindInfo(WdfVersion(1, 35), 458, None, 0x58, 8, 1, 2, min_version_required_va=3)
+    assert newer.known_function_count is None and newer.usable_function_count == 458 == len(KMDF_FUNCTION_NAMES)

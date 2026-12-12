@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 import binaryninja as bn
 import pytest
 from _samples import (
+    BASE64,
     KMDF,
     WDM,
     WDM32,
@@ -14,6 +17,7 @@ from _samples import (
     build_wdm_x64_view,
     build_wdm_x86_view,
     c,
+    call,
     p,
     v,
     var,
@@ -21,6 +25,7 @@ from _samples import (
 
 from driver_triage import bn_adapter
 from driver_triage.bn_adapter import (
+    ANNOTATIONS_KEY,
     METADATA_KEY,
     AnalysisCancelled,
     ApplyResult,
@@ -32,14 +37,18 @@ from driver_triage.bn_adapter import (
     find_entry_functions,
     find_wdf_bind_info,
     load_stored_report,
+    remove_annotations,
     run_analysis,
     store_report,
     view_image_base,
     view_pointer_size,
 )
+from driver_triage.core.annotations import AnnotationLog
+from driver_triage.core.flow import MAX_TRAVERSAL_NODES
 from driver_triage.core.il import ILExpr, ILVar
 from driver_triage.core.options import AnalysisOptions
 from driver_triage.core.report import TriageReport
+from driver_triage.core.risk import DANGEROUS_IMPORTS
 
 # --------------------------------------------------------------------------- converter
 
@@ -533,3 +542,206 @@ def test_comment_without_function_uses_view_comment():
 
 def test_adapter_never_imports_beyond_public_binaryninja_api():
     assert bn_adapter.binaryninja is bn
+
+
+# ------------------------------------------------------------- bounds and cancellation
+
+
+def _two_heuristic_handlers_view():
+    """MajorFunction[14] and [15] point at two routines without IoControlCode compares,
+    and .rdata holds a {code, handler} table: both handlers fall back to the data scan."""
+    bv = bn.BinaryView(bytes(0x8000), BASE64, filename="t.sys")
+    bv.fake_add_section(".text", BASE64 + 0x1000, 0x1000, bn.SectionSemantics.ReadOnlyCodeSectionSemantics)
+    bv.fake_add_section(".rdata", BASE64 + 0x4000, 0x1000, bn.SectionSemantics.ReadOnlyDataSectionSemantics)
+    handlers = [BASE64 + 0x1800 + 0x10 * i for i in range(3)]
+    for index, code in enumerate((0x9C402000, 0x9C402004, 0x9C402008)):
+        bv.write(BASE64 + 0x4100 + 16 * index, code.to_bytes(4, "little") + bytes(4) + handlers[index].to_bytes(8, "little"))
+        bv.fake_add_function(handlers[index], mlil=[])
+    arg1, arg2 = var("arg1", 1), var("arg2", 2)
+    entry = bv.fake_add_function(BASE64 + 0x1000, "DriverEntry", auto_named=False, params=[arg1, arg2], mlil=[
+        M("STORE_STRUCT", BASE64 + 0x1004, size=8, dest=v(arg1), offset=0x70 + 14 * 8, src=p(BASE64 + 0x1200)),
+        M("STORE_STRUCT", BASE64 + 0x1008, size=8, dest=v(arg1), offset=0x70 + 15 * 8, src=p(BASE64 + 0x1300)),
+    ])
+    bv.entry_function = entry
+    bv.fake_add_function(BASE64 + 0x1200, params=[arg1, arg2], mlil=[M("RET", BASE64 + 0x1204, src=[])])
+    bv.fake_add_function(BASE64 + 0x1300, params=[arg1, arg2], mlil=[M("RET", BASE64 + 0x1304, src=[])])
+    return bv
+
+
+def test_data_table_scan_runs_once_per_analysis(monkeypatch):
+    scans = []
+    real = bn_adapter.scan_ioctl_tables
+
+    def counting(*args, **kwargs):
+        scans.append(args[1])
+        assert callable(kwargs.get("check"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(bn_adapter, "scan_ioctl_tables", counting)
+    bv = _two_heuristic_handlers_view()
+    reads = []
+    original_read = bv.read
+    bv.read = lambda address, length: reads.append((address, length)) or original_read(address, length)
+    report = analyze_view(bv)
+    assert [h.major for h in report.handlers] == [14, 15]
+    assert sorted(s.code for s in report.ioctls) == [0x9C402000, 0x9C402004, 0x9C402008]
+    assert scans == [BASE64 + 0x4000]  # one region scan shared by both handlers
+    assert reads.count((BASE64 + 0x4000, 0x1000)) == 2  # the KMDF string search and that one table scan
+
+
+def test_data_table_scan_can_be_cancelled(monkeypatch):
+    state = {"scanning": False}
+    real = bn_adapter.scan_ioctl_tables
+
+    def scanning(*args, **kwargs):
+        state["scanning"] = True
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(bn_adapter, "scan_ioctl_tables", scanning)
+    with pytest.raises(AnalysisCancelled):
+        analyze_view(_two_heuristic_handlers_view(), cancelled=lambda: state["scanning"])
+    assert state["scanning"]
+
+
+def test_runtime_routine_search_can_be_cancelled(monkeypatch):
+    bv = build_wdm_x64_view()
+    bv.fake_add_symbol(bn.SymbolType.ImportAddressSymbol, BASE64 + 0x4010, "MmGetSystemRoutineAddress")
+    state = {"searched": 0}
+    real = bn_adapter.find_utf16_string
+
+    def searching(data, text, **kwargs):
+        if text in DANGEROUS_IMPORTS:
+            assert callable(kwargs.get("check"))
+            state["searched"] += 1
+        return real(data, text, **kwargs)
+
+    monkeypatch.setattr(bn_adapter, "find_utf16_string", searching)
+    assert analyze_view(bv).driver_model == "WDM" and state["searched"] > 1
+    state["searched"] = 0
+    with pytest.raises(AnalysisCancelled):
+        analyze_view(bv, cancelled=lambda: state["searched"] > 0)
+    assert state["searched"] == 1  # stopped right after the first routine name
+
+
+def test_long_names_and_many_notes_still_read_back():
+    bv = build_wdm_x64_view()
+    bv.get_function_at(WDM["DeviceControl"]).name = "H" * 600
+    entry = bv.get_function_at(WDM["DriverEntry"])
+    arg1 = var("arg1", 1)
+    for i in range(300):  # 300 helpers whose MLIL is unavailable: one note each
+        helper = 0x140010000 + 0x10 * i
+        bv.fake_add_function(helper, mlil_error=True)
+        entry._mlil._instructions.insert(0, call(WDM["DriverEntry"] + 0x2, p(helper), [v(arg1)]))
+    report, _ = run_analysis(bv)
+    assert len(report.notes) == 256 and report.notes[-1].endswith("more note(s) omitted.")
+    assert report.handlers[0].name == "H" * 512
+    assert {s.function_name for s in report.ioctls if s.function == WDM["DeviceControl"]} == {"H" * 512}
+    stored = load_stored_report(bv)
+    assert stored is not None and stored == report
+
+
+def test_store_report_refuses_what_cannot_be_read_back():
+    bv = build_wdm_x64_view()
+    assert store_report(bv, TriageReport(notes=tuple(f"n{i}" for i in range(300)))) is False
+    assert load_stored_report(bv) is None
+    assert any(level == "error" and "could not be read back" in text for level, text in bn.LOG_RECORDS)
+    assert store_report(bv, TriageReport()) is True and load_stored_report(bv) == TriageReport()
+
+
+def test_converter_cache_is_bounded_by_nodes(monkeypatch):
+    monkeypatch.setattr(bn_adapter, "_CACHE_NODE_LIMIT", 25)
+    bv = build_wdm_x64_view()
+    funcs = [bv.fake_add_function(0x140007000 + 0x100 * i, mlil=[M("NOP", 0x140007000 + 0x100 * i + j)
+                                                               for j in range(10)]) for i in range(6)]
+    conv = ILConverter(bv)
+    first = [conv.mlil_function(f) for f in funcs]
+    assert conv._cached_nodes <= 25 and len(conv._cache) == 2  # 10 nodes each: two trees fit
+    assert conv.mlil_function(funcs[0]) is first[0]  # cached
+    again = conv.mlil_function(funcs[5])  # not cached: converted again, with the same result
+    assert again == first[5] and again is not first[5]
+    assert conv._cached_nodes <= 25 and len(conv._cache) == 2
+    assert conv.mlil_function(bv.fake_add_function(0x140008000, mlil_error=True)) is None  # failures stay cached
+
+
+def test_handler_graph_traversal_follows_the_il_node_setting(monkeypatch):
+    seen = []
+    real = bn_adapter.analyze_handler_graph
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("max_nodes"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(bn_adapter, "analyze_handler_graph", spy)
+    analyze_view(build_wdm_x64_view())
+    assert seen and set(seen) == {MAX_TRAVERSAL_NODES} == {400_000}
+    seen.clear()
+    analyze_view(build_wdm_x64_view(), AnalysisOptions(max_il_nodes=600_000))
+    assert seen and min(seen) >= 1_200_000
+
+
+def test_remove_annotations_can_be_cancelled_and_resumed():
+    bv = build_wdm_x64_view()
+    rows = tuple((0x140006000 + i, 0, f"IOCTL note {i}") for i in range(600))
+    for address, _, text in rows:
+        bv.set_comment_at(address, text)
+    bv.store_metadata(ANNOTATIONS_KEY, AnnotationLog(comments=rows).to_json())
+    polls, messages = [], []
+
+    def cancelled():
+        polls.append(1)
+        return len(polls) >= 2  # cancel at the second poll, after the first 256 rows
+
+    assert remove_annotations(bv, progress=messages.append, cancelled=cancelled) == 256
+    assert messages == ["removing annotations (0/600)", "removing annotations (256/600)"]
+    assert AnnotationLog.from_json(bv.query_metadata(ANNOTATIONS_KEY)) == AnnotationLog(comments=rows[256:])
+    assert bv.get_comment_at(rows[255][0]) == "" and bv.get_comment_at(rows[256][0]) == rows[256][2]
+    assert bv.undo_log == ["begin", "commit"]  # what was done is one undo step
+    assert remove_annotations(bv) == 344  # a second run finishes the job
+    assert AnnotationLog.from_json(bv.query_metadata(ANNOTATIONS_KEY)).is_empty
+    assert all(bv.get_comment_at(address) == "" for address, _, _ in rows)
+
+
+def test_manual_comment_stored_during_apply_is_kept():
+    bv = build_wdm_x64_view()
+    report = analyze_view(bv)
+    manual = (WDM["DeviceControl"] + 0x20, WDM["DeviceControl"], "IOCTL 0x00222003 [high confidence]")
+    original = bv.query_metadata
+    state = []
+
+    def query(key):
+        if key == ANNOTATIONS_KEY and not state:  # 'Comment Here' stores its line right after apply_report's load
+            state.append(1)
+            try:
+                return original(key)
+            finally:
+                bv.store_metadata(ANNOTATIONS_KEY, AnnotationLog(manual_comments=(manual,)).to_json())
+        return original(key)
+
+    bv.query_metadata = query
+    apply_report(bv, report)
+    final = AnnotationLog.from_json(original(ANNOTATIONS_KEY))
+    assert final.manual_comments == (manual,) and final.comments
+
+
+def test_newer_annotation_log_is_not_overwritten():
+    bv = build_wdm_x64_view()
+    newer = json.dumps({"format": "driver-triage-annotations", "version": 2, "comments": [[1, 0, "x"]], "later": 1})
+    bv.store_metadata(ANNOTATIONS_KEY, newer)
+    apply_report(bv, analyze_view(bv))
+    assert bv.query_metadata(ANNOTATIONS_KEY) == newer
+    assert any("newer Driver Triage" in text for _, text in bn.LOG_RECORDS)
+    bv.store_metadata(ANNOTATIONS_KEY, "{broken")  # a corrupt log is replaced
+    apply_report(bv, analyze_view(bv))
+    assert not AnnotationLog.from_json(bv.query_metadata(ANNOTATIONS_KEY)).is_empty
+
+
+def test_function_lists_are_sorted_before_capping():
+    bv = build_wdm_x64_view()
+    extra = [bv.fake_add_function(0x140007000 + 0x10 * i, mlil=[]) for i in range(10)]
+    bv.functions.reverse()  # Binary Ninja's iteration order is not the address order
+    assert [f.start for f in bn_adapter._all_functions(bv, 3)] == sorted(f.start for f in bv.functions)[:3]
+    target = 0x140005100
+    for func in reversed(extra):
+        bv.fake_add_code_ref(target, func, func.start + 4)
+    assert [f.start for f in bn_adapter._functions_referencing(bv, target, 3)] == [f.start for f in extra[:3]]
+    assert [f.start for f in bn_adapter._functions_referencing(bv, target, 100)] == [f.start for f in extra]

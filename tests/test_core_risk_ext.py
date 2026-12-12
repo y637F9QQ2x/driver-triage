@@ -119,15 +119,15 @@ def test_documented_codes_and_exposure_scaling():
     neither = report.by_category("method_neither")[0]
     assert neither.severity == SEVERITY_MEDIUM and "FSCTL_GET_RETRIEVAL_POINTERS" in neither.title
     assert {f.severity for f in report.by_category("file_any_access")} == {SEVERITY_INFO}
-    world = DeviceExposure(level="world", devices=("\\Device\\Hevd",), links=("\\DosDevices\\Hevd",),
-                           user_paths=("\\\\.\\Hevd",), default_security=True, missing_secure_open=("\\Device\\Hevd",),
-                           reasons=("named device",))
+    world = DeviceExposure(level="world", devices=("\\Device\\DemoDrv",), links=("\\DosDevices\\DemoDrv",),
+                           user_paths=("\\\\.\\DemoDrv",), default_security=True,
+                           missing_secure_open=("\\Device\\DemoDrv",), reasons=("named device",))
     report = assess_risk([NEITHER, BUFFERED], {}, exposure=world)
     any_access = {f.ioctl: f.severity for f in report.by_category("file_any_access")}
     assert any_access == {0x222003: SEVERITY_HIGH, 0x222000: SEVERITY_MEDIUM}
     assert report.by_category("world_accessible_device")[0].severity == SEVERITY_MEDIUM
     assert report.by_category("missing_secure_open")[0].severity == SEVERITY_MEDIUM
-    assert "\\\\.\\Hevd" in report.by_category("device_exposure")[0].detail
+    assert "\\\\.\\DemoDrv" in report.by_category("device_exposure")[0].detail
     restricted = DeviceExposure(level="restricted", sddl=("D:P(A;;GA;;;SY)",))
     report = assess_risk([NEITHER], {}, exposure=restricted)
     assert report.by_category("file_any_access")[0].severity == SEVERITY_INFO
@@ -136,6 +136,24 @@ def test_documented_codes_and_exposure_scaling():
                           world_sddl=("D:P(A;;GR;;;WD)", "D:P(A;;GA;;;WD)"))
     assert {f.severity for f in assess_risk([], {}, exposure=sddl).by_category("world_accessible_device")} == {
         SEVERITY_MEDIUM, SEVERITY_HIGH}
+
+
+@pytest.mark.parametrize("sddl,severity", [
+    ("D:P(A;;GA;;;WD)", SEVERITY_HIGH),
+    ("D:P(A;;GR;;;WD)", SEVERITY_MEDIUM),
+    ("D:P(A;;GA;;;SY)(A;;GRGWGX;;;WD)", SEVERITY_HIGH),
+    # GA for SYSTEM / GW for administrators does not make the device world-writable
+    ("D:P(A;;GA;;;SY)(A;;GR;;;WD)", SEVERITY_MEDIUM),
+    # SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_R_RES_R
+    ("D:P(A;;GA;;;SY)(A;;GRGWGX;;;BA)(A;;GR;;;WD)(A;;GR;;;RC)", SEVERITY_MEDIUM),
+    # write rights other than GA/GW/FA, and a hex access mask, do
+    ("D:P(A;;FW;;;WD)", SEVERITY_HIGH),
+    ("D:P(A;;0x1F01FF;;;WD)", SEVERITY_HIGH),
+])
+def test_world_accessible_severity_follows_the_low_privileged_aces(sddl, severity):
+    exposure = DeviceExposure(level="world", sddl=(sddl,), world_sddl=(sddl,))
+    (finding,) = assess_risk([], {}, exposure=exposure).by_category("world_accessible_device")
+    assert finding.severity == severity
 
 
 def test_reachable_imports_runtime_routines_intrinsics_and_unchecked_method():

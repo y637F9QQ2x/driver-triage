@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 
 from .dispatch import CONTROL_MAJORS, IRP_MJ_INTERNAL_DEVICE_CONTROL, MAJOR_FUNCTION_TABLE
 from .errors import ParseError
-from .exposure import EXPOSURE_RESTRICTED, EXPOSURE_WORLD, DeviceExposure
+from .exposure import EXPOSURE_RESTRICTED, EXPOSURE_WORLD, DeviceExposure, assess_sddl
 from .flow import (
     K_FASTIO_IN,
     K_FASTIO_OUT,
@@ -520,6 +520,15 @@ def _score(findings: Sequence[RiskFinding]) -> int:
     return min(100, total)
 
 
+def _world_writable(sddl: str) -> bool:
+    """``True`` when the low-privileged principals of ``sddl`` get write access (the
+    rights of the other ACEs, e.g. ``GA`` for SYSTEM, do not count)."""
+    try:
+        return assess_sddl(sddl).low_privilege_access == "write"
+    except ParseError:
+        return False
+
+
 def _exposure_findings(exposure: DeviceExposure) -> List[RiskFinding]:
     findings: List[RiskFinding] = []
     if exposure.devices or exposure.links:
@@ -531,7 +540,7 @@ def _exposure_findings(exposure: DeviceExposure) -> List[RiskFinding]:
             + (f" ({'; '.join(exposure.reasons)})" if exposure.reasons else "") + ".",
         ))
     for sddl in exposure.world_sddl:
-        writable = "GA" in sddl.upper() or "GW" in sddl.upper() or "FA" in sddl.upper()
+        writable = _world_writable(sddl)
         findings.append(RiskFinding(
             SEVERITY_HIGH if writable else SEVERITY_MEDIUM, "world_accessible_device",
             "Device security descriptor admits non-administrators",

@@ -1,6 +1,8 @@
+# Driver Triage is a Binary Ninja plugin, not an installable Python distribution.
+# This file only configures the development tools.
 [project]
 name = "driver-triage"
-version = "1.0.0"
+version = "1.0.1"
 description = "Recovers WDM/KMDF dispatch routines and IOCTL codes and flags IOCTL risks"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -15,4 +17,6 @@ source = ["driver_triage/core"]
 branch = true
 
 [tool.coverage.report]
+include = ["driver_triage/core/*"]
+fail_under = 90
 show_missing = true

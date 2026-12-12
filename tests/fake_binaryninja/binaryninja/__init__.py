@@ -424,6 +424,30 @@ class Settings:
     def get_json(self, key: str, resource: Any = None) -> str:
         return json.dumps(self._get(key, resource, (object,)))
 
+    def _get_with_scope(self, key: str, resource: Any, scope: Any) -> Tuple[Any, "SettingsScope"]:
+        """Like the real API: the value of the most specific level at or below ``scope``
+        (``SettingsAutoScope``: all levels) and the level it came from."""
+        if key not in self._schema:
+            raise KeyError(key)
+        auto = scope in (SettingsScope.SettingsAutoScope, None)
+        resource_level = auto or scope == SettingsScope.SettingsResourceScope
+        user_level = resource_level or scope in (SettingsScope.SettingsUserScope, SettingsScope.SettingsProjectScope)
+        if resource_level and resource is not None and (id(resource), key) in self._values:
+            return self._values[(id(resource), key)], SettingsScope.SettingsResourceScope
+        if user_level and (None, key) in self._values:
+            return self._values[(None, key)], SettingsScope.SettingsUserScope
+        return self._schema[key].get("default"), SettingsScope.SettingsDefaultScope
+
+    def get_bool_with_scope(self, key: str, resource: Any = None,
+                            scope: Any = SettingsScope.SettingsAutoScope) -> Tuple[bool, "SettingsScope"]:
+        value, found = self._get_with_scope(key, resource, scope)
+        return bool(value), found
+
+    def get_integer_with_scope(self, key: str, resource: Any = None,
+                               scope: Any = SettingsScope.SettingsAutoScope) -> Tuple[int, "SettingsScope"]:
+        value, found = self._get_with_scope(key, resource, scope)
+        return int(value), found
+
     def _set(self, key: str, value: Any, resource: Any) -> bool:
         if key not in self._schema:
             return False

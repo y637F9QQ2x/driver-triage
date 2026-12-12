@@ -46,7 +46,8 @@ def test_root_package_registers_commands_once_under_random_name():
         assert plugin._REGISTERED is True
         plugin.register()  # second call is a no-op
         assert [record.name for record in bn.PluginCommand.registered] == names
-        assert bn.Settings().contains("driverTriage.maxCallDepth")
+        assert bn.Settings().contains("driver_triage.maxCallDepth")
+        assert bn.Settings().contains("driverTriage.maxCallDepth")  # old name, kept readable
         assert f"{name}.driver_triage.core.ioctl" in sys.modules
     finally:
         _unload(name)

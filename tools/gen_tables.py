@@ -1,11 +1,24 @@
-"""Developer tool: regenerate/verify driver_triage data tables from Windows Kits headers.
+"""Developer tool: regenerate or verify the name tables in ``driver_triage/core``.
 
-Not used at runtime.  Requires a local Windows Driver Kit install (WDK) that
-provides ``Include/wdf/kmdf/<ver>/wdffuncenum.h`` and an SDK that provides
-``Include/<sdk>/shared/devioctl.h``.
+Not used at run time and never imported by the plugin.  The tables are built
+only from two open-source projects that Microsoft publishes under the MIT
+license; nothing else goes into them:
 
-    python tools/gen_tables.py --kits "C:/Program Files (x86)/Windows Kits/10/Include" --write
-    python tools/gen_tables.py --kits "..." --check
+* ``--wdf``: a checkout of https://github.com/microsoft/Windows-Driver-Frameworks
+  (MIT).  The KMDF function-table order and ``WdfFunctionTableNumEntries`` of
+  every version come from ``src/publicinc/wdf/kmdf/<version>/wdffuncenum.h``
+  and are written to ``driver_triage/core/wdf_functions.py``.
+* ``--windows-sys``: the unpacked windows-sys crate
+  (https://crates.io/crates/windows-sys, source
+  https://github.com/microsoft/windows-rs, MIT OR Apache-2.0, used here under
+  MIT).  Its ``pub const`` items give the IOCTL/FSCTL/SMART control-code names,
+  the ``FILE_DEVICE_*`` device types and the ``IOCTL_*_BASE``/``*CONTROLTYPE``
+  spellings, written to ``driver_triage/core/ioctl_names.py``.
+
+Each generated module carries the MIT notice of its source.
+
+    python tools/gen_tables.py --wdf <dir> --windows-sys <dir> --write
+    python tools/gen_tables.py --wdf <dir> --windows-sys <dir> --check
 """
 
 from __future__ import annotations
@@ -14,161 +27,46 @@ import argparse
 import re
 import sys
 from pathlib import Path
+from typing import Dict, List, Set, Tuple
+
+ROOT = Path(__file__).resolve().parents[1]
+WDF_TARGET = ROOT / "driver_triage" / "core" / "wdf_functions.py"
+IOCTL_TARGET = ROOT / "driver_triage" / "core" / "ioctl_names.py"
 
 ENUM_RE = re.compile(r"^\s*(Wdf\w+?)TableIndex\s*=\s*(\d+)\s*,", re.M)
 COUNT_RE = re.compile(r"^\s*WdfFunctionTableNumEntries\s*=\s*(\d+)\s*,", re.M)
-DEV_RE = re.compile(r"^#define\s+(FILE_DEVICE_\w+)\s+(0x[0-9A-Fa-f]+)\s*$", re.M)
-
-ROOT = Path(__file__).resolve().parents[1]
-TARGET = ROOT / "driver_triage" / "core" / "wdf_functions.py"
-IOCTL_TARGET = ROOT / "driver_triage" / "core" / "ioctl_names.py"
-
-DEFINE_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)(\([^)]*\))?[ \t]*(.*)$", re.M)
-IDENT_RE = re.compile(r"[A-Za-z_]\w*")
-CAST_RE = re.compile(r"\(\s*(?:ULONG|DWORD|LONG|UINT32|unsigned\s+long|unsigned\s+int|int)\s*\)")
-NAME_RE = re.compile(r"^(IOCTL|FSCTL|SMART|OBSOLETE_IOCTL|IOCTL_INTERNAL)_?\w*$")
-_MAX_EXPANSIONS = 64
-
-
-def _logical_lines(text: str) -> str:
-    """Join backslash continuations and drop C/C++ comments."""
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    text = re.sub(r"//[^\n]*", "", text)
-    return re.sub(r"\\[ \t]*\r?\n", " ", text)
+CONST_RE = re.compile(r"^pub const (\w+): (\w+) = (\d+)u32;[ \t\r]*$", re.M)
+CODE_NAME_RE = re.compile(r"^(?:IOCTL|FSCTL|SMART|OBSOLETE_IOCTL)_\w+$")
+ALIAS_NAME_RE = re.compile(r"^(?:IOCTL_\w+_BASE|[A-Z]+CONTROLTYPE)$")
+#: windows-sys modules whose ``FILE_DEVICE_*`` constants are device types (other modules
+#: hold device characteristics such as ``FILE_DEVICE_SECURE_OPEN`` under the same prefix).
+DEVICE_TYPE_MODULES = (
+    "Windows/Win32/System/Ioctl/mod.rs",            # devioctl.h / winioctl.h
+    "Windows/Win32/Storage/FileSystem/mod.rs",      # FILE_DEVICE_TYPE values
+    "Windows/Win32/Security/Credentials/mod.rs",    # FILE_DEVICE_SMARTCARD
+)
+VERSION_LINE_RE = re.compile(r'^version = "([^"]+)"[ \t\r]*$')
 
 
-def collect_macros(paths: list) -> dict:
-    """``name -> (params or None, body)`` for every ``#define`` (first definition wins)."""
-    macros: dict = {}
-    for path in paths:
-        text = _logical_lines(path.read_text(encoding="latin-1"))
-        for name, params, body in DEFINE_RE.findall(text):
-            if name in macros:
-                continue
-            arg_names = None
-            if params:
-                arg_names = [p.strip() for p in params[1:-1].split(",") if p.strip()]
-            macros[name] = (arg_names, body.strip())
-    return macros
-
-
-def _split_args(text: str, start: int) -> tuple:
-    """Arguments of a call whose ``(`` is at ``start``; returns (args, end index after ``)``)."""
-    depth = 0
-    args, current = [], []
-    for index in range(start, len(text)):
-        char = text[index]
-        if char == "(":
-            depth += 1
-            if depth == 1:
-                continue
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                args.append("".join(current).strip())
-                return args, index + 1
-        elif char == "," and depth == 1:
-            args.append("".join(current).strip())
-            current = []
-            continue
-        current.append(char)
-    raise ValueError("unbalanced parentheses")
-
-
-def expand(text: str, macros: dict, depth: int = 0) -> str:
-    """Expand object- and function-like macros (no token pasting / stringising)."""
-    if depth > _MAX_EXPANSIONS:
-        raise ValueError("macro expansion too deep")
-    out = []
-    pos = 0
-    while pos < len(text):
-        match = IDENT_RE.search(text, pos)
-        if match is None:
-            out.append(text[pos:])
-            break
-        out.append(text[pos:match.start()])
-        name = match.group()
-        pos = match.end()
-        if name == "CTL_CODE" or name not in macros:
-            out.append(name)
-            continue
-        params, body = macros[name]
-        if params is None:
-            out.append("(" + expand(body, macros, depth + 1) + ")")
-            continue
-        rest = text[pos:]
-        stripped = rest.lstrip()
-        if not stripped.startswith("("):
-            out.append(name)
-            continue
-        args, end = _split_args(text, pos + (len(rest) - len(stripped)))
-        if len(args) != len(params):
-            raise ValueError(f"wrong argument count for {name}")
-        substituted = IDENT_RE.sub(lambda m: "(" + args[params.index(m.group())] + ")"
-                                   if m.group() in params else m.group(), body)
-        out.append("(" + expand(substituted, macros, depth + 1) + ")")
-        pos = end
-    return "".join(out)
-
-
-def known_ioctls(kits: Path) -> dict:
-    """``code -> sorted names`` for every SDK/WDK macro that expands through ``CTL_CODE``."""
-    sys.path.insert(0, str(ROOT))
-    from driver_triage.core.errors import ParseError  # noqa: E402  (dev tool)
-    from driver_triage.core.ioctl import parse_ioctl_text  # noqa: E402
-
-    versions = sorted((p for p in kits.iterdir() if (p / "shared").is_dir()), key=lambda p: _version_key(p.name),
-                      reverse=True)
-    headers = []
-    for version in versions:
-        for sub in ("shared", "um", "km"):
-            folder = version / sub
-            if folder.is_dir():
-                headers.extend(sorted(folder.rglob("*.h")))
-    macros = collect_macros(headers)
-    table: dict = {}
-    for name, (params, body) in sorted(macros.items()):
-        if params is not None or not NAME_RE.match(name) or "CTL_CODE" not in expand(body, macros)[:4096]:
-            continue
-        try:
-            text = CAST_RE.sub("", expand(body, macros))
-            code = parse_ioctl_text(text)
-        except (ParseError, ValueError):
-            continue
-        if code >> 16 in (0, 0xFFFF):
-            continue
-        table.setdefault(code, set()).add(name)
-    return {code: tuple(sorted(names)) for code, names in sorted(table.items())}
-
-
-def render_ioctl_names(kits: Path) -> str:
-    table = known_ioctls(kits)
-    lines = [
-        '"""Well-known Windows SDK/WDK IOCTL and FSCTL codes (generated; do not edit by hand).',
-        "",
-        "Generated by tools/gen_tables.py: every ``#define`` named IOCTL_*/FSCTL_*/SMART_* in the",
-        "Windows Kits shared/, um/ and km/ headers whose expansion goes through ``CTL_CODE``.",
-        '"""',
-        "",
-        "from __future__ import annotations",
-        "",
-        "from typing import Dict, Tuple",
-        "",
-        "#: control code -> macro names defining it (sorted).",
-        "KNOWN_IOCTL_NAMES: Dict[int, Tuple[str, ...]] = {",
-    ]
-    for code, names in table.items():
-        rendered = ", ".join(f'"{n}"' for n in names)
-        lines.append(f"    0x{code:08X}: ({rendered},),")
-    lines.append("}")
-    return "\n".join(lines) + "\n"
-
-
-def _version_key(name: str) -> tuple:
+def _version_key(name: str) -> Tuple[int, ...]:
     return tuple(int(part) for part in name.split("."))
 
 
-def parse_funcenum(path: Path) -> tuple:
+def _license_block(path: Path) -> List[str]:
+    """The license text of a source, indented by four spaces for a docstring."""
+    lines = [line.rstrip() for line in path.read_text(encoding="utf-8").splitlines()]
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
+    indent = min((len(line) - len(line.lstrip()) for line in lines if line), default=0)
+    return [("    " + line[indent:]) if line else "" for line in lines]
+
+
+# --------------------------------------------------------------------------- KMDF function table
+
+
+def parse_funcenum(path: Path) -> Tuple[List[str], int]:
     text = path.read_text(encoding="latin-1")
     pairs = sorted((int(index), name) for name, index in ENUM_RE.findall(text))
     count_match = COUNT_RE.search(text)
@@ -182,9 +80,9 @@ def parse_funcenum(path: Path) -> tuple:
     return names, int(count_match.group(1))
 
 
-def render(kits: Path) -> str:
-    kmdf = kits / "wdf" / "kmdf"
-    versions = sorted((p.name for p in kmdf.iterdir() if (p / "wdffuncenum.h").exists()), key=_version_key)
+def render_wdf(wdf: Path) -> str:
+    kmdf = wdf / "src" / "publicinc" / "wdf" / "kmdf"
+    versions = sorted((p.name for p in kmdf.iterdir() if (p / "wdffuncenum.h").is_file()), key=_version_key)
     if not versions:
         raise SystemExit(f"no wdffuncenum.h found below {kmdf}")
     tables = {v: parse_funcenum(kmdf / v / "wdffuncenum.h") for v in versions}
@@ -196,9 +94,15 @@ def render(kits: Path) -> str:
     lines = [
         '"""KMDF function-table data (generated; do not edit by hand).',
         "",
-        f"Generated by tools/gen_tables.py from Windows Kits wdf/kmdf/{newest}/wdffuncenum.h.",
-        "Every installed version was verified to be a prefix of the newest table:",
-        "    " + ", ".join(versions),
+        "Generated by tools/gen_tables.py from the public KMDF headers",
+        "``src/publicinc/wdf/kmdf/<version>/wdffuncenum.h`` of Microsoft's",
+        "Windows-Driver-Frameworks project (https://github.com/microsoft/Windows-Driver-Frameworks),",
+        f"versions {', '.join(versions)}; each version's table is a prefix of",
+        "the newest one.  The names, their order and the per-version counts are data from",
+        "those headers, used under the project's license (see also PROVENANCE.md next to",
+        "this file):",
+        "",
+        *_license_block(wdf / "LICENSE"),
         '"""',
         "",
         "from __future__ import annotations",
@@ -211,7 +115,7 @@ def render(kits: Path) -> str:
     lines.extend(f'    "{name}",' for name in names)
     lines.append(")")
     lines.append("")
-    lines.append("#: ``WdfFunctionTableNumEntries`` per KMDF (major, minor) found in the WDK headers.")
+    lines.append("#: ``WdfFunctionTableNumEntries`` per KMDF (major, minor) in those headers.")
     lines.append("KMDF_FUNCTION_COUNTS: Dict[Tuple[int, int], int] = {")
     for version in versions:
         major, minor = (int(x) for x in version.split("."))
@@ -220,38 +124,123 @@ def render(kits: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def device_types(kits: Path) -> dict:
-    sdks = sorted((p for p in kits.iterdir() if (p / "shared" / "devioctl.h").exists()),
-                  key=lambda p: _version_key(p.name))
-    if not sdks:
-        raise SystemExit("no SDK devioctl.h found")
-    text = (sdks[-1] / "shared" / "devioctl.h").read_text(encoding="latin-1")
-    return {int(value, 16): name for name, value in DEV_RE.findall(text)}
+# --------------------------------------------------------------------------- control codes and device types
 
 
-def main(argv: list) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--kits", required=True, type=Path, help="Windows Kits 10 Include directory")
+def _crate_version(crate: Path) -> str:
+    """``version`` of the ``[package]`` table of the crate's Cargo.toml."""
+    section = ""
+    for line in (crate / "Cargo.toml").read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            section = stripped
+            continue
+        match = VERSION_LINE_RE.match(stripped)
+        if section == "[package]" and match is not None:
+            return match.group(1)
+    raise SystemExit(f"no package version in {crate / 'Cargo.toml'}")
+
+
+def windows_sys_constants(crate: Path) -> Dict[str, Tuple[int, Set[str]]]:
+    """``name -> (value, {module path})`` for every ``pub const NAME: T = <n>u32;``."""
+    source = crate / "src"
+    found: Dict[str, Tuple[int, Set[str]]] = {}
+    for path in sorted(source.rglob("*.rs")):
+        module = path.relative_to(source).as_posix()
+        for name, _type, value in CONST_RE.findall(path.read_text(encoding="utf-8")):
+            number = int(value)
+            if name in found and found[name][0] != number:
+                raise SystemExit(f"{name} has two values in windows-sys")
+            found.setdefault(name, (number, set()))[1].add(module)
+    return found
+
+
+def ioctl_tables(crate: Path) -> Tuple[Dict[int, str], Dict[int, Tuple[str, ...]], Dict[int, Tuple[str, ...]]]:
+    constants = windows_sys_constants(crate)
+    devices: Dict[int, str] = {}
+    for name, (value, modules) in sorted(constants.items()):
+        if name.startswith("FILE_DEVICE_") and modules & set(DEVICE_TYPE_MODULES) and 0 < value < 0x8000:
+            if value in devices and devices[value] != name:
+                raise SystemExit(f"device type 0x{value:04X} is both {devices[value]} and {name}")
+            devices[value] = name
+    aliases: Dict[int, Set[str]] = {}
+    codes: Dict[int, Set[str]] = {}
+    for name, (value, _modules) in sorted(constants.items()):
+        if ALIAS_NAME_RE.match(name) and value in devices and devices[value] != name:
+            aliases.setdefault(value, set()).add(name)
+        elif CODE_NAME_RE.match(name) and value >> 16 not in (0, 0xFFFF):
+            codes.setdefault(value, set()).add(name)
+    return (
+        dict(sorted(devices.items())),
+        {value: tuple(sorted(names)) for value, names in sorted(aliases.items())},
+        {value: tuple(sorted(names)) for value, names in sorted(codes.items())},
+    )
+
+
+def render_ioctl_names(crate: Path) -> str:
+    version = _crate_version(crate)
+    devices, aliases, codes = ioctl_tables(crate)
+    lines = [
+        '"""Names of Windows control codes and device types (generated; do not edit by hand).',
+        "",
+        "Generated by tools/gen_tables.py from the ``pub const`` items of the windows-sys",
+        f"crate {version} (https://crates.io/crates/windows-sys), which Microsoft generates from",
+        "its Win32 and WDK API metadata (https://github.com/microsoft/windows-rs).  The names and values",
+        "below are data from that crate, used under its MIT license (the crate is offered",
+        "under MIT OR Apache-2.0; see also PROVENANCE.md next to this file):",
+        "",
+        *_license_block(crate / "license-mit"),
+        '"""',
+        "",
+        "from __future__ import annotations",
+        "",
+        "from typing import Dict, Tuple",
+        "",
+        "#: Version of the windows-sys crate these tables were generated from.",
+        f'SOURCE_VERSION = "{version}"',
+        "",
+        "#: ``FILE_DEVICE_*`` device type -> name.",
+        "DEVICE_TYPE_NAMES: Dict[int, str] = {",
+    ]
+    lines.extend(f'    0x{value:04X}: "{name}",' for value, name in devices.items())
+    lines.append("}")
+    lines.append("")
+    lines.append("#: Other spellings of a device type (``IOCTL_*_BASE``, ``*CONTROLTYPE``).")
+    lines.append("DEVICE_TYPE_ALIASES: Dict[int, Tuple[str, ...]] = {")
+    for value, names in aliases.items():
+        rendered = ", ".join(f'"{n}"' for n in names)
+        lines.append(f"    0x{value:04X}: ({rendered},),")
+    lines.append("}")
+    lines.append("")
+    lines.append("#: control code -> IOCTL/FSCTL/SMART names defining it (sorted).")
+    lines.append("KNOWN_IOCTL_NAMES: Dict[int, Tuple[str, ...]] = {")
+    for code, names in codes.items():
+        rendered = ", ".join(f'"{n}"' for n in names)
+        lines.append(f"    0x{code:08X}: ({rendered},),")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: List[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--wdf", required=True, type=Path, help="Windows-Driver-Frameworks checkout")
+    parser.add_argument("--windows-sys", required=True, type=Path, help="unpacked windows-sys crate")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--write", action="store_true", help="rewrite driver_triage/core/wdf_functions.py")
-    group.add_argument("--check", action="store_true", help="verify the checked-in tables")
+    group.add_argument("--write", action="store_true", help="rewrite the generated modules")
+    group.add_argument("--check", action="store_true", help="verify the checked-in modules")
     args = parser.parse_args(argv)
-    text = render(args.kits)
-    names_text = render_ioctl_names(args.kits)
+    outputs = {WDF_TARGET: render_wdf(args.wdf), IOCTL_TARGET: render_ioctl_names(args.windows_sys)}
     if args.write:
-        TARGET.write_text(text, encoding="utf-8", newline="\n")
-        IOCTL_TARGET.write_text(names_text, encoding="utf-8", newline="\n")
-        print(f"wrote {TARGET} and {IOCTL_TARGET}")
+        for target, text in outputs.items():
+            target.write_text(text, encoding="utf-8", newline="\n")
+            print(f"wrote {target.relative_to(ROOT).as_posix()}")
         return 0
-    ok = TARGET.read_text(encoding="utf-8") == text
-    ok_names = IOCTL_TARGET.read_text(encoding="utf-8") == names_text
-    sys.path.insert(0, str(ROOT))
-    from driver_triage.core.ioctl import DEVICE_TYPE_NAMES  # noqa: E402  (dev tool)
-
-    ok_dev = DEVICE_TYPE_NAMES == device_types(args.kits)
-    print(f"wdf_functions.py up to date: {ok}; ioctl_names.py up to date: {ok_names}; "
-          f"DEVICE_TYPE_NAMES up to date: {ok_dev}")
-    return 0 if ok and ok_dev and ok_names else 1
+    stale = [t.relative_to(ROOT).as_posix() for t, text in outputs.items() if t.read_text(encoding="utf-8") != text]
+    for name in stale:
+        print(f"{name} is out of date")
+    if not stale:
+        print("all generated tables are up to date")
+    return 1 if stale else 0
 
 
 if __name__ == "__main__":

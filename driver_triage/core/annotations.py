@@ -13,12 +13,18 @@ from typing import Any, List, Tuple
 
 from .errors import ParseError
 
-__all__ = ["AnnotationLog", "LOG_FORMAT", "MAX_LOG_JSON", "MAX_LOG_ITEMS"]
+__all__ = ["AnnotationLog", "LOG_FORMAT", "LOG_VERSION", "MAX_LOG_JSON", "MAX_LOG_ITEMS", "NewerLogError"]
 
 LOG_FORMAT = "driver-triage-annotations"
+#: Layout version written by :meth:`AnnotationLog.to_json` (a log without one is version 1).
+LOG_VERSION = 1
 MAX_LOG_JSON = 16 * 1024 * 1024
 MAX_LOG_ITEMS = 200_000
 _U64 = (1 << 64) - 1
+
+
+class NewerLogError(ParseError):
+    """The log was written by a newer Driver Triage (a layout this release does not know)."""
 
 
 @dataclass(frozen=True)
@@ -53,7 +59,7 @@ class AnnotationLog:
 
     def to_json(self) -> str:
         return json.dumps({
-            "format": LOG_FORMAT, "comments": [list(c) for c in self.comments],
+            "format": LOG_FORMAT, "version": LOG_VERSION, "comments": [list(c) for c in self.comments],
             "highlights": [list(h) for h in self.highlights], "tags": [list(t) for t in self.tags],
             "renames": [list(r) for r in self.renames], "enums": [list(e) for e in self.enums],
             "function_comments": [list(f) for f in self.function_comments],
@@ -75,6 +81,11 @@ class AnnotationLog:
             raise ParseError("annotation log is not valid JSON") from None
         if not isinstance(data, dict) or data.get("format") != LOG_FORMAT:
             raise ParseError("not a driver-triage annotation log")
+        version = data.get("version", 1)
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ParseError("annotation log: invalid version")
+        if version > LOG_VERSION:
+            raise NewerLogError(f"annotation log version {min(version, 1 << 32)} was written by a newer Driver Triage")
         return cls(
             comments=tuple(_rows(data, "comments", ("int", "int", "str"))),  # type: ignore[arg-type]
             highlights=tuple(_rows(data, "highlights", ("int", "int"))),  # type: ignore[arg-type]

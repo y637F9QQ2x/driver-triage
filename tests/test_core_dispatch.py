@@ -1,8 +1,10 @@
 """DRIVER_OBJECT layout tests.
 
-Expected values: ``IRP_MJ_*`` from Windows Kits 10.0.26100 ``km/wdm.h``; offsets
-are ``offsetof``/``sizeof`` results computed by MSVC 14.51 (AMD64 and x86
-targets) on the same headers.
+Expected values: the documented ``IRP_MJ_*`` codes (as also published in
+Microsoft's MIT-licensed windows-sys crate); ``DRIVER_OBJECT`` offsets are
+computed here from the public structure definition with natural alignment
+(AMD64 and x86), and the other offsets follow from the public ``IRP`` and
+``IO_STACK_LOCATION`` definitions.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from driver_triage.core.dispatch import (
 )
 from driver_triage.core.errors import ParseError
 
-WDM_H_IRP_MJ = {
+DOCUMENTED_IRP_MJ = {
     "IRP_MJ_CREATE": 0x00, "IRP_MJ_CREATE_NAMED_PIPE": 0x01, "IRP_MJ_CLOSE": 0x02, "IRP_MJ_READ": 0x03,
     "IRP_MJ_WRITE": 0x04, "IRP_MJ_QUERY_INFORMATION": 0x05, "IRP_MJ_SET_INFORMATION": 0x06,
     "IRP_MJ_QUERY_EA": 0x07, "IRP_MJ_SET_EA": 0x08, "IRP_MJ_FLUSH_BUFFERS": 0x09,
@@ -46,6 +48,37 @@ WDM_H_IRP_MJ = {
     "IRP_MJ_DEVICE_CHANGE": 0x18, "IRP_MJ_QUERY_QUOTA": 0x19, "IRP_MJ_SET_QUOTA": 0x1A, "IRP_MJ_PNP": 0x1B,
 }
 
+#: The public ``DRIVER_OBJECT`` definition: (member, kind); "ptr" is a pointer, "ustr" a
+#: ``UNICODE_STRING`` (USHORT Length, USHORT MaximumLength, PWSTR Buffer).
+DRIVER_OBJECT_MEMBERS = (
+    ("Type", "i16"), ("Size", "i16"), ("DeviceObject", "ptr"), ("Flags", "u32"), ("DriverStart", "ptr"),
+    ("DriverSize", "u32"), ("DriverSection", "ptr"), ("DriverExtension", "ptr"), ("DriverName", "ustr"),
+    ("HardwareDatabase", "ptr"), ("FastIoDispatch", "ptr"), ("DriverInit", "ptr"), ("DriverStartIo", "ptr"),
+    ("DriverUnload", "ptr"), ("MajorFunction", "ptr28"),
+)
+
+
+def _natural_offsets(members, pointer_size):
+    """``{member: offset}`` and the structure size under natural alignment."""
+    sizes = {"i16": (2, 2), "u32": (4, 4), "ptr": (pointer_size, pointer_size),
+             "ustr": (2 * pointer_size, pointer_size), "ptr28": (28 * pointer_size, pointer_size)}
+    offsets, position = {}, 0
+    for name, kind in members:
+        size, align = sizes[kind]
+        position = (position + align - 1) // align * align
+        offsets[name] = position
+        position += size
+    return offsets, (position + pointer_size - 1) // pointer_size * pointer_size
+
+
+def test_driver_object_offsets_follow_the_public_definition():
+    for layout in (LAYOUT_X64, LAYOUT_X86):
+        offsets, size = _natural_offsets(DRIVER_OBJECT_MEMBERS, layout.pointer_size)
+        assert layout.major_function == offsets.pop("MajorFunction") and layout.size == size
+        for name, offset in offsets.items():
+            assert layout.offset_of(name) == offset, name
+
+
 # offsetof(DRIVER_OBJECT, X) for (AMD64, x86)
 DRIVER_OBJECT_OFFSETS = {
     "DeviceObject": (0x08, 0x04), "Flags": (0x10, 0x08), "DriverStart": (0x18, 0x0C), "DriverSize": (0x20, 0x10),
@@ -55,8 +88,8 @@ DRIVER_OBJECT_OFFSETS = {
 }
 
 
-def test_major_function_table_matches_wdm_h():
-    assert MAJOR_FUNCTION_TABLE == {v: k for k, v in WDM_H_IRP_MJ.items()}
+def test_major_function_table_matches_the_documented_codes():
+    assert MAJOR_FUNCTION_TABLE == {v: k for k, v in DOCUMENTED_IRP_MJ.items()}
     assert len(MAJOR_FUNCTION_TABLE) == IRP_MJ_MAXIMUM_FUNCTION + 1 == 28
     assert MAJOR_FUNCTION_TABLE[0] == "IRP_MJ_CREATE"
     assert MAJOR_FUNCTION_TABLE[14] == "IRP_MJ_DEVICE_CONTROL"
@@ -68,7 +101,7 @@ def test_major_function_table_matches_wdm_h():
     assert MAJOR_FUNCTION_SHORT_NAMES[27] == "PNP"
 
 
-def test_driver_object_layouts_match_msvc():
+def test_driver_object_layouts():
     assert MAJOR_FUNCTION_OFFSETS == {"x64": 0x70, "x86": 0x38}
     assert (LAYOUT_X64.major_function, LAYOUT_X86.major_function) == (0x70, 0x38)
     assert (LAYOUT_X64.size, LAYOUT_X86.size) == (0x150, 0xA8)
@@ -83,7 +116,7 @@ def test_driver_object_layouts_match_msvc():
         LAYOUT_X64.offset_of("NoSuchField")
 
 
-def test_irp_layouts_match_msvc():
+def test_irp_layouts():
     assert IRP_LAYOUT_X64.irp_user_buffer == 0x70 and IRP_LAYOUT_X86.irp_user_buffer == 0x3C
     assert IRP_LAYOUT_X64.irp_system_buffer == 0x18 and IRP_LAYOUT_X86.irp_system_buffer == 0x0C
     assert IRP_LAYOUT_X64.irp_mdl_address == 0x08 and IRP_LAYOUT_X86.irp_mdl_address == 0x04

@@ -7,6 +7,7 @@ import json
 import pytest
 from _samples import sample_report
 
+from driver_triage.core import ioctl_names
 from driver_triage.core.dispatch import DispatchEntry, DispatchTable, DriverObjectStore
 from driver_triage.core.errors import ParseError
 from driver_triage.core.exposure import DeviceExposure
@@ -144,7 +145,9 @@ def test_markdown_rich_sections():
     assert "offset 0xe0 = `0x140001900` at `0x140001014`" in md
     assert "EvtDeviceWdmIrpPreprocess \\(IRP\\_MJ\\_DEVICE\\_CONTROL\\)" in md
     assert "## Control-code handlers" in md and "| fast I/O | - |" in md
-    assert "## Device exposure" in md and "`\\\\\\\\\\.\\\\Vendor`" in md and "Exclusive: no" in md
+    # backslashes are literal inside a code span: the copied path must be the real one
+    assert "## Device exposure" in md and "`\\\\.\\Vendor`" in md and "Exclusive: no" in md
+    assert "`\\Device\\Vendor`" in md and "`D:P(A;;GA;;;WD)`" in md
     assert "Device interfaces registered: 1" in md
     assert "_Codes are compared against IoControlCode" in md
     row = next(line for line in md.splitlines() if line.startswith("| `0x00070000`"))
@@ -157,6 +160,23 @@ def test_markdown_rich_sections():
     assert "## Applied changes" in md and "2 stale annotation(s) of the previous run removed" in md
     assert "| `0x140001200` | sub\\_140001200 | DispatchDeviceControl |" in md
     assert "Functions created at handler addresses: `0x140001400`" in md and "- could not tag" in md
+
+
+def test_markdown_code_spans_are_literal_and_cannot_be_closed():
+    exposure = DeviceExposure(level="world", devices=("\\Device\\MyDrv", "\\Device\\a`b`c", "   "),
+                              links=("\\DosDevices\\MyDrv",), user_paths=("\\\\.\\MyDrv",),
+                              sddl=("D:P(A;;GA;;;SY)",), missing_secure_open=("x" * 400,))
+    md = render_markdown(rich_report(exposure=exposure))
+    line = next(line for line in md.splitlines() if line.startswith("- Device names: "))
+    assert line == "- Device names: `\\Device\\MyDrv`, `\\Device\\a'b'c`, -"  # a backtick cannot close the span
+    assert "- Symbolic links: `\\DosDevices\\MyDrv`" in md
+    assert "- Open from user mode as: `\\\\.\\MyDrv`" in md
+    assert "- SDDL: `D:P(A;;GA;;;SY)`" in md
+    secure = next(line for line in md.splitlines() if line.startswith("- Created without FILE_DEVICE_SECURE_OPEN: "))
+    assert secure.endswith("x" * 297 + "...`") and "x" * 298 not in secure
+    for line in md.splitlines():
+        if line.startswith(("- Device names", "- Symbolic links", "- Open from user", "- SDDL", "- Created without")):
+            assert line.count("`") % 2 == 0
 
 
 def test_markdown_levels_and_heuristic_mode():
@@ -187,7 +207,8 @@ def test_text_rendering_has_markdown_parity():
 
 
 def test_known_ioctl_names_table():
-    assert len(KNOWN_IOCTL_NAMES) > 1000
+    # names of documented codes as published in Microsoft's MIT-licensed windows-sys crate
+    assert len(KNOWN_IOCTL_NAMES) > 800 and ioctl_names.SOURCE_VERSION == "0.61.2"
     assert known_ioctl_names(0x00070000) == ("IOCTL_DISK_GET_DRIVE_GEOMETRY",)
     assert known_ioctl_name(0x00090073) == "FSCTL_GET_RETRIEVAL_POINTERS"
     assert known_ioctl_names(True) == () and known_ioctl_names("x") == () and known_ioctl_name(0x222003) is None

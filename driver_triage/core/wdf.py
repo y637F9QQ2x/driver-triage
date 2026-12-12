@@ -1,30 +1,32 @@
 """Kernel-Mode Driver Framework (KMDF) helpers.
 
 * ``WDF_FUNCTION_TABLE`` - index -> name of ``WdfFunctions[]`` entries, generated
-  from the WDK ``wdffuncenum.h`` headers (see :mod:`.wdf_functions`).
-* ``WDF_BIND_INFO`` parsing/building/scanning.  The layout was verified against
-  the ``WdfBindInfo`` initialisers compiled into the WDK ``WdfDriverEntry.lib``
-  stubs (KMDF 1.15-1.35, x64/x86/ARM64)::
+  from the public KMDF ``wdffuncenum.h`` headers of Microsoft's MIT-licensed
+  Windows-Driver-Frameworks project (see :mod:`.wdf_functions`).
+* ``WDF_BIND_INFO`` parsing/building/scanning.  The layout follows the
+  ``WDF_BIND_INFO`` and ``WDF_BIND_INFO2`` definitions published in that project
+  (``fxldr.h``)::
 
       ULONG Size; PWCHAR Component; WDF_VERSION Version {Major, Minor, Build};
       ULONG FuncCount; WDFFUNC* FuncTable; PVOID Module;
-      // KMDF >= 1.25 stubs append five pointers:
-      // &WdfMinimumVersionRequired, &WdfClientVersionHigherThanFramework,
-      // &WdfFunctionCount, &WdfStructureCount, &WdfStructures
+      // WDF_BIND_INFO2 (KMDF >= 1.25 clients) appends five pointers:
+      // MinimumVersionRequired, ClientVersionHigherThanFramework,
+      // FuncCountPtr, StructCountPtr, StructTable
 
   ``Size`` is 0x30/0x20 (x64/x86) for the legacy layout and 0x58/0x34 for the
   extended one.  ``FuncTable`` points at the client's ``WdfFunctions_01xxx``
   pointer variable which the loader fills with the framework's table address.
 * Callback field offsets of ``WDF_DRIVER_CONFIG``, ``WDF_IO_QUEUE_CONFIG`` and
-  ``WDF_FILEOBJECT_CONFIG`` (``offsetof`` evaluated by MSVC on the KMDF 1.15
-  and 1.35 headers; identical in both).
+  ``WDF_FILEOBJECT_CONFIG``, which follow from the structure definitions in the
+  public KMDF headers (the members up to these callbacks are identical in the
+  KMDF 1.15 to 1.33 headers).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Dict, List, Mapping, Optional, Tuple, Union
+from typing import Callable, Dict, List, Mapping, Optional, Tuple, Union
 
 from .errors import ParseError
 from .reader import ByteReader, as_bytes, check_int
@@ -53,6 +55,8 @@ WDF_BIND_INFO_EXTENDED_SIZE: Dict[int, int] = {8: 0x58, 4: 0x34}
 MAX_BIND_INFO_SIZE = 0x400
 MAX_FUNC_COUNT = 0x1000
 _MAX_SCAN_HITS = 200_000
+#: Start positions covered by one ``bytes.find`` call of :func:`_find` (bounds the time the GIL is held).
+SEARCH_WINDOW = 1 << 20
 
 #: KMDF calls that hand out raw (unprobed) user-mode buffers for METHOD_NEITHER.
 WDF_UNSAFE_BUFFER_FUNCTIONS = frozenset({
@@ -238,6 +242,29 @@ def build_wdf_bind_info(info: WdfBindInfo) -> bytes:
     return bytes(out)
 
 
+def _find(blob: bytes, needle: bytes, start: int, check: Optional[Callable[[], None]] = None) -> int:
+    """``blob.find(needle, start)`` done in windows of :data:`SEARCH_WINDOW` start positions.
+
+    Each search sees ``len(needle) - 1`` bytes past its window (overlap = longest
+    match - 1), so the result equals one whole-buffer ``find`` while no single C-level
+    call scans more than about one window.  ``check`` runs between windows and may
+    raise to cancel.
+    """
+    size, reach = len(blob), len(needle) - 1
+    position = start
+    while position < size:
+        window = position + SEARCH_WINDOW
+        if window >= size:
+            return blob.find(needle, position)
+        index = blob.find(needle, position, window + reach)
+        if index >= 0:
+            return index
+        position = window
+        if check is not None:
+            check()
+    return -1
+
+
 def scan_wdf_bind_info(
     data: Union[bytes, bytearray, memoryview],
     *,
@@ -246,13 +273,15 @@ def scan_wdf_bind_info(
     component_va: Optional[int] = None,
     image_base: int = 0,
     max_results: int = 16,
+    check: Optional[Callable[[], None]] = None,
 ) -> List[WdfBindInfo]:
     """Locate ``WDF_BIND_INFO`` structures inside ``data`` (mapped at ``base_va``).
 
     With ``component_va`` (address of the ``L"KmdfLibrary"`` string) candidates are
     found through references to that string; otherwise the ``Size`` signature is
     used.  Each candidate must be pointer-aligned and parse successfully.  Returned
-    objects carry ``offset`` relative to ``data``.
+    objects carry ``offset`` relative to ``data``.  ``check`` is called between
+    search windows and may raise to cancel.
     """
     layout = _layout(pointer_size)
     blob = as_bytes(data)
@@ -282,7 +311,7 @@ def scan_wdf_bind_info(
     for needle, delta in needles:
         start = 0
         while len(found) < max_results and attempts < _MAX_SCAN_HITS:
-            index = blob.find(needle, start)
+            index = _find(blob, needle, start, check)
             if index < 0:
                 break
             attempts += 1
@@ -297,8 +326,11 @@ def find_utf16_string(
     *,
     terminated: bool = True,
     max_hits: int = 16,
+    check: Optional[Callable[[], None]] = None,
 ) -> List[int]:
-    """Offsets of the UTF-16LE encoding of ``text`` (NUL-terminated by default)."""
+    """Offsets of the UTF-16LE encoding of ``text`` (NUL-terminated by default).
+
+    ``check`` is called between search windows and may raise to cancel."""
     blob = as_bytes(data)
     if not isinstance(text, str) or not text or len(text) > 1024:
         raise ParseError("search text must be a non-empty string of at most 1024 characters")
@@ -307,7 +339,7 @@ def find_utf16_string(
     hits: List[int] = []
     start = 0
     while len(hits) < max_hits:
-        index = blob.find(needle, start)
+        index = _find(blob, needle, start, check)
         if index < 0:
             break
         hits.append(index)

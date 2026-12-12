@@ -16,7 +16,7 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Callable, List, Optional, Sequence, TextIO
+from typing import Any, Callable, List, Optional, Sequence, Set, TextIO
 
 from .core.options import OPTION_LIMITS, AnalysisOptions
 from .core.report import TriageReport, render_markdown, render_text
@@ -113,6 +113,7 @@ def main(argv: Optional[Sequence[str]] = None, *, opener: Optional[Callable[[str
     # several JSON reports on standard output are emitted as one array (concatenated documents are not JSON)
     json_array = args.format == "json" and not args.output and len(args.paths) > 1
     collected: List[Any] = []
+    used: Set[str] = set()  # report files written by this run (os.path.normcase)
     for path in args.paths:
         try:
             view = opener(path)
@@ -144,7 +145,13 @@ def main(argv: Optional[Sequence[str]] = None, *, opener: Optional[Callable[[str
         text = render(report, args.format)
         if args.output:
             name = os.path.basename(path) or "driver"
-            target = os.path.join(args.output, f"{name}.driver-triage{_EXTENSIONS[args.format]}")
+            ext = _EXTENSIONS[args.format]
+            target = os.path.join(args.output, f"{name}.driver-triage{ext}")
+            number = 2
+            while os.path.normcase(target) in used:  # a/x.sys and b/x.sys must not overwrite each other
+                target = os.path.join(args.output, f"{name}.{number}.driver-triage{ext}")
+                number += 1
+            used.add(os.path.normcase(target))
             try:
                 with open(target, "w", encoding="utf-8", newline="\n") as handle:
                     handle.write(text)

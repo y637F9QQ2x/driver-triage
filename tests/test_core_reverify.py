@@ -116,14 +116,14 @@ def test_standard_range_boundaries():
         assert not is_standard_range(bad)
 
 
-@pytest.mark.parametrize("code", [0x220003, 0x22000C, 0x8000200C, 0x00042EE0])
+@pytest.mark.parametrize("code", [0x220003, 0x220030, 0x8000200C, 0x00442000])
 def test_shared_range_names_are_only_possible(code):
     info = decode_ioctl(code)
     assert info.sdk_names and info.possible_names == info.sdk_names
     assert info.known_names == () and not info.is_known and not info.is_standard_range
     assert f"[{SHARED_RANGE_NOTE}: {info.sdk_names[0]}" in info.label()
     assert known_ioctl_names(code) == () and not is_known_ioctl(code) and sdk_ioctl_names(code) == info.sdk_names
-    assert ioctl_symbol(code) == f"IOCTL_{code:08X}"  # the enum never calls a vendor code IOCTL_LAMP_SET_MODE
+    assert ioctl_symbol(code) == f"IOCTL_{code:08X}"  # the enum never gives a vendor code an SDK name
 
 
 def test_standard_names_stay_known():
@@ -138,7 +138,7 @@ def test_vendor_method_neither_code_with_sdk_collision_keeps_high_severity():
     vendor = assess_risk([decode_ioctl(0x220003)], {})
     (finding,) = vendor.by_category("method_neither")
     assert finding.severity == SEVERITY_HIGH and finding.title == "METHOD_NEITHER IOCTL 0x00220003"
-    assert "IOCTL_BTHHFP_GET_DEVICEOBJECT (possible SDK name (shared/vendor range))" in finding.detail
+    assert "IOCTL_INTERNAL_USB_SUBMIT_URB (possible SDK name (shared/vendor range))" in finding.detail
     assert "documented Microsoft code" not in finding.detail
     (any_access,) = vendor.by_category("file_any_access")
     assert any_access.severity == SEVERITY_MEDIUM and "by design" not in any_access.detail
@@ -152,13 +152,13 @@ def test_vendor_method_neither_code_with_sdk_collision_keeps_high_severity():
 def test_report_name_column_marks_possible_names():
     from driver_triage.core.report import IoctlSite
 
-    report = TriageReport(ioctls=(IoctlSite(0x22000C, 0x1010, 0x1000, "cmp", "high"),
+    report = TriageReport(ioctls=(IoctlSite(0x220400, 0x1010, 0x1000, "cmp", "high"),
                                   IoctlSite(0x2D1400, 0x1020, 0x1000, "cmp", "high")))
     md = render_markdown(report)
-    assert "IOCTL\\_GNSS\\_SEND\\_DRIVERCOMMAND \\(possible SDK name \\(shared/vendor range\\)\\)" in md
+    assert "IOCTL\\_IEEE1394\\_API\\_REQUEST \\(possible SDK name \\(shared/vendor range\\)\\)" in md
     assert "| IOCTL\\_STORAGE\\_QUERY\\_PROPERTY |" in md
     text = render_text(report)
-    assert "[possible SDK name (shared/vendor range): IOCTL_GNSS_SEND_DRIVERCOMMAND (+1)]" in text
+    assert "[possible SDK name (shared/vendor range): IOCTL_IEEE1394_API_REQUEST (+1)]" in text
 
 
 # ---------------------------------------------------------- corroborated whitelist

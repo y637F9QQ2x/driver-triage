@@ -5,16 +5,16 @@ test runs :func:`driver_triage.bn_adapter.analyze_view` on real drivers with a
 real Binary Ninja (a licence that allows headless use is required) and compares
 the result with a manifest of known answers::
 
-    set DRIVER_TRIAGE_BN_PYTHON=C:\\Program Files\\Vector35\\BinaryNinja\\python
-    set DRIVER_TRIAGE_SAMPLES=C:\\samples\\manifest.json
+    DRIVER_TRIAGE_BN_PYTHON=<Binary Ninja install>/python
+    DRIVER_TRIAGE_SAMPLES=<your folder>/manifest.json
     python -m pytest integration -v
 
-``manifest.json`` lists drivers built from the WDK samples (for example the WDM
-``ioctl`` sample, KMDF ``nonpnp`` and ``echo`` for x64, x86 and ARM64, with and
-without ``/guard:cf``) and what must be recovered from each::
+``manifest.json`` lists drivers you built or are allowed to analyse (for example
+small WDM and KMDF test drivers for x64, x86 and ARM64, with and without
+``/guard:cf``; nothing is bundled) and what must be recovered from each::
 
-    [{"path": "sioctl.sys", "model": "WDM",
-      "dispatch": {"14": "SioctlDeviceControl"},
+    [{"path": "example.sys", "model": "WDM",
+      "dispatch": {"14": "ExampleDeviceControl"},
       "callbacks": ["EvtIoDeviceControl"],
       "ioctls": ["0x9C402410", "0x9C402411"],
       "exposure": "world"}]

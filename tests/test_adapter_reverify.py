@@ -110,15 +110,15 @@ def test_site_confidence_does_not_lift_zero_low_word_codes():
 
 
 def test_enum_and_comments_do_not_give_vendor_codes_sdk_names():
-    definition = bn_adapter._enum_definition([0x22000C, 0x2D1400])
-    assert "IOCTL_0022000C = 0x0022000C" in definition and "IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400" in definition
-    assert "LAMP" not in definition and "GNSS" not in definition
+    definition = bn_adapter._enum_definition([0x220030, 0x2D1400])
+    assert "IOCTL_00220030 = 0x00220030" in definition and "IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400" in definition
+    assert "USBPRINT" not in definition
     bv = build_wdm_x64_view()
-    report = TriageReport(ioctls=(IoctlSite(0x22000C, WDM["DeviceControl"] + 0x20, WDM["DeviceControl"], "cmp",
+    report = TriageReport(ioctls=(IoctlSite(0x220030, WDM["DeviceControl"] + 0x20, WDM["DeviceControl"], "cmp",
                                             "high", 14, True),))
     apply_report(bv, report)
     comment = bv.get_function_at(WDM["DeviceControl"]).get_comment_at(WDM["DeviceControl"] + 0x20)
-    assert "possible SDK name (shared/vendor range): IOCTL_GNSS_SEND_DRIVERCOMMAND" in comment
+    assert "possible SDK name (shared/vendor range): IOCTL_USBPRINT_GET_LPT_STATUS" in comment
 
 
 def test_describe_ioctl_marks_possible_names():
@@ -320,27 +320,28 @@ def _failing_register(*args, **kwargs):
     raise RuntimeError("command registry unavailable")
 
 
-def test_plugin_load_failure_is_logged(monkeypatch):
+def test_plugin_load_failure_reaches_binary_ninjas_loader(monkeypatch):
+    """A failing registration is not hidden: Binary Ninja's plugin loader reports it."""
     monkeypatch.setattr(bn.PluginCommand, "register", _failing_register)
     name = f"dt_broken_{uuid.uuid4().hex}"
     try:
-        _load_root(name)  # never raises into Binary Ninja's plugin loader
+        with pytest.raises(RuntimeError, match="command registry unavailable"):
+            _load_root(name)
     finally:
         _unload(name)
-    errors = [text for level, text in bn.LOG_RECORDS if level == "error"]
-    assert errors and "failed to load" in errors[0] and "command registry unavailable" in errors[0]
-    assert "Traceback" in errors[0]
 
 
-def test_plugin_load_failure_without_log_api_goes_to_stderr(monkeypatch, capsys):
-    monkeypatch.setattr(bn.PluginCommand, "register", _failing_register)
-    monkeypatch.delattr(bn, "log_error")
-    name = f"dt_broken_{uuid.uuid4().hex}"
+def test_import_error_of_another_module_is_reraised(monkeypatch):
+    """Only a missing ``binaryninja`` is silent; a broken import inside the plugin is re-raised."""
+    name = f"dt_poisoned_{uuid.uuid4().hex}"
+    monkeypatch.setitem(sys.modules, f"{name}.driver_triage.bn_adapter", None)
     try:
-        _load_root(name)
+        with pytest.raises(ImportError) as raised:
+            _load_root(name)
+        assert raised.value.name == f"{name}.driver_triage.bn_adapter"
     finally:
         _unload(name)
-    assert "failed to load" in capsys.readouterr().err
+    assert bn.PluginCommand.registered == []
 
 
 @pytest.mark.parametrize("missing", ["binaryninja"])

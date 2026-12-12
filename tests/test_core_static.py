@@ -14,9 +14,13 @@ CORE = PACKAGE / "core"
 PACKAGE_FILES = sorted(PACKAGE.rglob("*.py"))
 CORE_FILES = sorted(CORE.glob("*.py"))
 STDLIB = set(getattr(sys, "stdlib_module_names", ())) | {"__future__"}
-FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__"}
+FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__", "breakpoint", "input"}
 FORBIDDEN_MODULES = {"subprocess", "socket", "urllib", "http", "requests", "pickle", "marshal", "ctypes",
-                     "multiprocessing", "ftplib", "smtplib", "telnetlib", "tomllib", "shelve"}
+                     "multiprocessing", "ftplib", "smtplib", "telnetlib", "tomllib", "shelve", "ssl", "webbrowser",
+                     "asyncio"}
+#: ``os.<name>(...)`` calls plugin code must not make (processes, file deletion).
+FORBIDDEN_OS_CALLS = {"system", "popen", "startfile", "fork", "forkpty", "remove", "unlink", "removedirs", "rmdir"}
+FORBIDDEN_OS_PREFIXES = ("spawn", "exec")
 
 
 def _tree(path: Path) -> ast.Module:
@@ -56,6 +60,17 @@ def test_package_imports_are_relative_and_safe(path):
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             assert node.func.id not in FORBIDDEN_CALLS, f"{path.name} calls {node.func.id}()"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            if node.func.value.id == "os":
+                attr = node.func.attr
+                assert attr not in FORBIDDEN_OS_CALLS and not attr.startswith(FORBIDDEN_OS_PREFIXES), \
+                    f"{path.name}:{node.lineno} calls os.{attr}()"
+            if node.func.value.id == "builtins":
+                assert node.func.attr not in FORBIDDEN_CALLS, f"{path.name}:{node.lineno} calls builtins.{node.func.attr}"
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "os":
+            names = {alias.name for alias in node.names}
+            assert not names & FORBIDDEN_OS_CALLS and not [n for n in names if n.startswith(FORBIDDEN_OS_PREFIXES)], \
+                f"{path.name} imports {sorted(names)} from os"
         if isinstance(node, ast.Attribute):
             assert node.attr not in ("Self", "override"), f"{path.name} uses typing.{node.attr}"
         if isinstance(node, ast.ImportFrom) and node.module == "typing":
@@ -82,25 +97,28 @@ def test_future_annotations_everywhere(path):
 
 
 def test_root_init_is_the_minimal_loader():
+    """The suite's entry-point shape: a relative import plus ``register()``; only an
+    ImportError of ``binaryninja`` itself is swallowed, everything else is re-raised."""
     source = (ROOT / "__init__.py").read_text(encoding="utf-8")
     ast.parse(source, feature_version=(3, 10))
     tree = ast.parse(source)
     body = [n for n in tree.body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
-    # only a missing binaryninja module is silent ...
-    probe = body[0]
-    assert isinstance(probe, ast.Try) and isinstance(probe.body[0], ast.Import)
-    assert probe.body[0].names[0].name == "binaryninja"
-    handler = probe.handlers[0]
-    assert isinstance(handler.type, ast.Name) and handler.type.id == "ImportError"
-    # ... every failure of the plugin itself is caught and logged
-    loader = body[1]
-    assert isinstance(loader, ast.If)
-    inner = loader.body[0]
-    assert isinstance(inner, ast.Try) and inner.handlers[0].type.id == "Exception"
-    calls = {n.func.id for n in ast.walk(inner.handlers[0]) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
-    assert "_log_error" in calls
-    imports = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
-    assert imports[0].level == 1 and imports[0].module == "driver_triage.plugin"
+    assert len(body) == 1 and isinstance(body[0], ast.Try)
+    loader = body[0]
+    imported, call = loader.body
+    assert isinstance(imported, ast.ImportFrom) and imported.level == 1 and imported.module == "driver_triage.plugin"
+    assert [(a.name, a.asname) for a in imported.names] == [("register", "_r")]
+    assert isinstance(call, ast.Expr) and isinstance(call.value, ast.Call) and call.value.func.id == "_r"
+    assert not loader.orelse and not loader.finalbody and len(loader.handlers) == 1
+    handler = loader.handlers[0]
+    assert isinstance(handler.type, ast.Name) and handler.type.id == "ImportError" and handler.name == "_exc"
+    (guard,) = handler.body
+    assert isinstance(guard, ast.If) and not guard.orelse
+    names = {n.id for n in ast.walk(guard.test) if isinstance(n, ast.Name)}
+    constants = {n.value for n in ast.walk(guard.test) if isinstance(n, ast.Constant)}
+    assert {"__package__", "_exc"} <= names and "binaryninja" in constants
+    (reraise,) = guard.body
+    assert isinstance(reraise, ast.Raise) and reraise.exc is None
 
 
 def test_only_adapter_and_plugin_import_binaryninja():

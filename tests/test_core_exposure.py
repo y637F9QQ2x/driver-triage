@@ -55,8 +55,8 @@ DRIVER, RCX, R8, RDX = reg("DriverObject", 1), reg("rcx", 2), reg("r8", 3), reg(
 NAME, LINK, LITERAL = stack("DeviceName", -0x40), stack("LinkName", -0x30), stack("Literal", -0x60)
 
 
-def test_scan_wdm_device_setup_like_real_mlil():
-    """Shape of udfs.sys/fsdepends.sys MLIL: ``rcx_1 = &var; RtlInitUnicodeString(rcx_1, u"...")``."""
+def test_scan_wdm_device_setup_like_mlil():
+    """Synthetic MLIL in the usual compiler shape ``rcx_1 = &var; RtlInitUnicodeString(rcx_1, u"...")``."""
     body = (
         E("SET_VAR", 0x10, dest=RCX, src=E("ADDRESS_OF", src=NAME)),
         E("CALL", 0x14, output=(), dest=I("RtlInitUnicodeString"), params=(V(RCX), P(0x140005000))),
@@ -133,7 +133,7 @@ def test_scan_tracks_constants_and_kills():
 
 
 def test_strings():
-    assert decode_utf16z("\\Device\\Hevd\0junk".encode("utf-16-le")) == "\\Device\\Hevd"
+    assert decode_utf16z("\\Device\\DemoDrv\0junk".encode("utf-16-le")) == "\\Device\\DemoDrv"
     with pytest.raises(ParseError):
         decode_utf16z("no terminator".encode("utf-16-le"))
     with pytest.raises(ParseError):
@@ -153,14 +153,14 @@ def test_strings():
             parse_unicode_string(bad, 8)
     with pytest.raises(ParseError):
         parse_unicode_string(raw, 2)
-    assert decode_counted("Hevd".encode("utf-16-le"), 8) == "Hevd"
+    assert decode_counted("Demo".encode("utf-16-le"), 8) == "Demo"
     for data, length in ((b"ab", 3), (b"ab", 4), (b"ab", -2)):
         with pytest.raises(ParseError):
             decode_counted(data, length)
 
 
 @pytest.mark.parametrize("link,expected", [
-    ("\\DosDevices\\HackSysExtremeVulnerableDriver", "\\\\.\\HackSysExtremeVulnerableDriver"),
+    ("\\DosDevices\\ExampleDriverLink", "\\\\.\\ExampleDriverLink"),
     ("\\??\\Global\\Foo", "\\\\.\\Foo"), ("\\DosDevices\\Global\\Bar", "\\\\.\\Bar"), ("\\GLOBAL??\\Baz", "\\\\.\\Baz"),
     ("\\Device\\Foo", None), ("\\??\\", None), (5, None),
 ])
@@ -202,11 +202,11 @@ def test_assess_exposure_default_security_and_secure_open():
         _call("IoCreateSymbolicLink", 2, [("link", link), ("target", name)]),
         _call("IoRegisterDeviceInterface", 3),
     ]
-    strings = {("wchar", 1): "\\Device\\Hevd", ("wchar", 2): "\\DosDevices\\Hevd"}
+    strings = {("wchar", 1): "\\Device\\DemoDrv", ("wchar", 2): "\\DosDevices\\DemoDrv"}
     exposure = assess_exposure(calls, strings)
     assert exposure.level == EXPOSURE_WORLD and exposure.default_security
-    assert exposure.devices == ("\\Device\\Hevd",) and exposure.user_paths == ("\\\\.\\Hevd",)
-    assert exposure.missing_secure_open == ("\\Device\\Hevd",) and exposure.exclusive is False
+    assert exposure.devices == ("\\Device\\DemoDrv",) and exposure.user_paths == ("\\\\.\\DemoDrv",)
+    assert exposure.missing_secure_open == ("\\Device\\DemoDrv",) and exposure.exclusive is False
     assert exposure.interfaces == 1 and not exposure.is_empty
     secured = assess_exposure(calls, strings, applies_security=True)
     assert secured.level == EXPOSURE_UNKNOWN and not secured.default_security
@@ -229,3 +229,25 @@ def test_assess_exposure_sddl_verdicts_and_kmdf():
     garbage = assess_exposure([_call("IoCreateDeviceSecure", 1, [("sddl", sddl)])], {("unicode_string", 3): "x" * 5000})
     assert garbage.level == EXPOSURE_UNKNOWN  # an unparsable SDDL proves nothing either way
     assert assess_exposure([], {}).level == EXPOSURE_UNKNOWN
+
+
+def test_many_devices_are_capped_so_the_stored_report_reads_back():
+    from driver_triage.core.report import TriageReport
+
+    calls, strings = [], {}
+    for i in range(70):
+        name, link, sddl = StringRef("wchar", 3 * i), StringRef("wchar", 3 * i + 1), StringRef("unicode_string", 3 * i)
+        calls.append(_call("IoCreateDeviceSecure", i, [("name", name), ("sddl", sddl)], [("characteristics", 0)]))
+        calls.append(_call("IoCreateSymbolicLink", i, [("link", link), ("target", name)]))
+        strings[("wchar", 3 * i)] = f"\\Device\\Dev{i}"
+        strings[("wchar", 3 * i + 1)] = f"\\DosDevices\\Dev{i}"
+        strings[("unicode_string", 3 * i)] = f"D:P(A;;GA;;;SY)(A;;GR;;;WD)(A;;GA;;;S-1-5-21-{i})"
+    exposure = assess_exposure(calls, strings)
+    assert exposure.level == EXPOSURE_WORLD
+    assert exposure.devices[:2] == ("\\Device\\Dev0", "\\Device\\Dev1") and len(exposure.devices) == 64
+    for values in (exposure.links, exposure.user_paths, exposure.sddl, exposure.world_sddl,
+                   exposure.missing_secure_open):
+        assert len(values) == 64
+    assert len(exposure.reasons) <= 16
+    report = TriageReport(exposure=exposure)
+    assert TriageReport.from_json(report.to_json()).exposure == exposure

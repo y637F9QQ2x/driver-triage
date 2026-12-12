@@ -9,8 +9,10 @@ Every malformed input raises :class:`ParseError`.
 
 from __future__ import annotations
 
+import bisect
+import itertools
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Sequence, Tuple
+from typing import Callable, Dict, List, Sequence, Set, Tuple
 
 from .errors import ParseError
 from .reader import ByteReader, check_int
@@ -137,6 +139,8 @@ def parse_scope_tables(read: ReadRva, exception_rva: int, exception_size: int,
     table = _read(read, exception_rva, exception_size)
     # primary unwind RVA -> (primary range, every fragment range of that function)
     functions: Dict[int, Tuple[Tuple[int, int], List[Tuple[int, int]]]] = {}
+    # the same fragments as sets, so many entries sharing one UNWIND_INFO stay linear
+    seen_fragments: Dict[int, Set[Tuple[int, int]]] = {}
     for index in range(exception_size // 12):
         begin = table.peek_uint(index * 12, 4)
         end = table.peek_uint(index * 12 + 4, 4)
@@ -148,7 +152,9 @@ def parse_scope_tables(read: ReadRva, exception_rva: int, exception_size: int,
         except ParseError:
             continue
         entry = functions.setdefault(primary_unwind, ((primary_begin, primary_end), [(primary_begin, primary_end)]))
-        if (begin, end) not in entry[1]:
+        known = seen_fragments.setdefault(primary_unwind, {(primary_begin, primary_end)})
+        if (begin, end) not in known:
+            known.add((begin, end))
             entry[1].append((begin, end))
     scopes: List[ScopeRange] = []
     for primary_unwind in sorted(functions):
@@ -198,9 +204,15 @@ def _scopes_of(read: ReadRva, ranges: Sequence[Tuple[int, int]], unwind: int, si
     if not 1 <= count <= _MAX_SCOPES:
         return []
     records = _read(read, unwind + handler_offset + 8, count * 16)
+    # containment test in O(log n): the furthest end among the fragments that begin at or
+    # before ``first`` decides (equivalent to any(begin <= first and last <= end)).
+    order = sorted(ranges)
+    begins = [begin for begin, _ in order]
+    reach = list(itertools.accumulate((end for _, end in order), max))
 
     def inside(first: int, last: int) -> bool:
-        return any(begin <= first and last <= end for begin, end in ranges)
+        i = bisect.bisect_right(begins, first) - 1
+        return i >= 0 and reach[i] >= last
 
     result: List[ScopeRange] = []
     for i in range(count):

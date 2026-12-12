@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from driver_triage.core.analysis import (
@@ -25,6 +27,7 @@ from driver_triage.core.il import (
     var_of,
     walk,
 )
+from driver_triage.core.ioctl import is_plausible_ioctl
 from driver_triage.core.wdf import wdf_table_offset
 
 
@@ -338,6 +341,31 @@ def test_resolve_wdf_callbacks_major_from_low_sub_register_write():
     ]
 
 
+def test_resolve_wdf_callbacks_stays_bounded_with_many_stores_and_zero_fills():
+    zero = P(0x140009000, "RtlZeroMemory")
+    slots = [stack(f"v{i}", -0x100000 + 8 * i) for i in range(20_000)]
+    var_c8 = stack("var_c8", -0xC8)
+    var_a0 = stack("var_a0", -0xA0)
+    body = [E("SET_VAR", 0x10, dest=RAX, src=E("LOAD", src=P(TABLE)))]
+    body += [E("SET_VAR", 0x100, size=8, dest=slot, src=C(0x140003000 + i)) for i, slot in enumerate(slots)]
+    body += [E("CALL", 0x200, output=(), dest=zero, params=(E("ADDRESS_OF", src=slot), C(8))) for slot in slots]
+    body += [
+        E("SET_VAR", 0x300, size=4, dest=var_c8, src=C(0x60, 4)),
+        E("SET_VAR", 0x304, size=8, dest=var_a0, src=P(0x140003200)),
+        E("CALL", 0x308, output=(), dest=E("LOAD_STRUCT", src=V(RAX), offset=wdf_table_offset("WdfIoQueueCreate")),
+          params=(C(0), C(0), E("ADDRESS_OF", src=var_c8), C(0), C(0))),
+    ]
+    fn = ILFunction(0x2000, "AddDevice", (), tuple(body))
+    started = time.perf_counter()
+    hits = resolve_wdf_callbacks(fn, scan_wdf_calls(fn, TABLE, 8), 8)
+    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+    assert [(h.name, h.target) for h in hits] == [("EvtIoDeviceControl", 0x140003200)]
+    # a zero fill still clears the configuration it covers (the stack map is walked either way)
+    cleared = ILFunction(0x2000, "AddDevice", (), tuple(body[:1] + body[-3:-1] + [
+        E("CALL", 0x306, output=(), dest=zero, params=(E("ADDRESS_OF", src=var_c8), C(0x60))), body[-1]]))
+    assert resolve_wdf_callbacks(cleared, scan_wdf_calls(cleared, TABLE, 8), 8) == ()
+
+
 def test_resolve_wdf_callbacks_ignores_non_stack_addresses():
     fn = ILFunction(0, "", (), (
         E("SET_VAR", dest=RAX, src=E("LOAD", src=P(TABLE))),
@@ -388,35 +416,38 @@ def test_collect_ioctl_candidates_contexts():
     assert len(collect_ioctl_candidates(tree, max_results=2)) == 2
 
 
-def test_subtraction_chains_are_folded_like_real_mlil():
-    """Shape copied from Binary Ninja's MLIL of udfs.sys!UdfCommonDevControl:
+def test_subtraction_chains_are_folded_like_mlil():
+    """Synthetic MLIL in the shape a compiler gives a ``switch`` lowered to a chain of
+    subtractions (each compare tests the remaining delta, a temporary keeps the old value)::
 
-        rcx_16 = [rcx_15 + 0x18].d ; temp0_1 = rcx_16 ; rcx_17 = rcx_16 - 0x2d4400
-        if (temp0_1 == 0x2d4400) ; temp1_1 = rcx_17 ; rcx_18 = rcx_17 - 0x60c04
-        if (temp1_1 == 0x60c04) ; temp2_1 = rcx_18 ; rcx_19 = rcx_18 - 4
-        if (temp2_1 == 4) ; cond:1_1 = rcx_19 == 0x138
+        code = [stack + 0x18].d ; t0 = code ; rest1 = code - 0x9c402000
+        if (t0 == 0x9c402000) ; t1 = rest1 ; rest2 = rest1 - 0x10404
+        if (t1 == 0x10404) ; t2 = rest2 ; rest3 = rest2 - 4
+        if (t2 == 4) ; cond = rest3 == 0x138
     """
-    r15, r16, r17, r18, r19 = (reg(f"rcx_{i}", 100 + i) for i in (15, 16, 17, 18, 19))
-    t0, t1, t2, cond = (reg(n, 200 + i) for i, n in enumerate(["temp0_1", "temp1_1", "temp2_1", "cond:1_1"]))
+    stack, code, rest1, rest2, rest3 = (reg(n, 100 + i) for i, n in enumerate(["stack", "code", "rest1", "rest2",
+                                                                                "rest3"]))
+    t0, t1, t2, cond = (reg(n, 200 + i) for i, n in enumerate(["t0", "t1", "t2", "cond"]))
     body = (
-        E("SET_VAR", 0x990, dest=r16, src=E("LOAD", size=4, src=E("ADD", left=V(r15), right=C(0x18)))),
-        E("SET_VAR", 0x993, dest=t0, src=V(r16, 4)),
-        E("SET_VAR", 0x993, dest=r17, src=E("SUB", size=4, left=V(r16, 4), right=C(0x2D4400, 4))),
-        E("IF", 0x999, condition=E("CMP_E", size=4, left=V(t0, 4), right=C(0x2D4400, 4))),
-        E("SET_VAR", 0x99B, dest=t1, src=V(r17, 4)),
-        E("SET_VAR", 0x99B, dest=r18, src=E("SUB", size=4, left=V(r17, 4), right=C(0x60C04, 4))),
-        E("IF", 0x9A1, condition=E("CMP_E", size=4, left=V(t1, 4), right=C(0x60C04, 4))),
-        E("SET_VAR", 0x9A3, dest=t2, src=V(r18, 4)),
-        E("SET_VAR", 0x9A3, dest=r19, src=E("SUB", size=4, left=V(r18, 4), right=C(4, 4))),
-        E("IF", 0x9A6, condition=E("CMP_E", size=4, left=V(t2, 4), right=C(4, 4))),
-        E("SET_VAR", 0x9AB, dest=cond, src=E("CMP_E", size=4, left=V(r19, 4), right=C(0x138, 4))),
+        E("SET_VAR", 0x100, dest=code, src=E("LOAD", size=4, src=E("ADD", left=V(stack), right=C(0x18)))),
+        E("SET_VAR", 0x104, dest=t0, src=V(code, 4)),
+        E("SET_VAR", 0x104, dest=rest1, src=E("SUB", size=4, left=V(code, 4), right=C(0x9C402000, 4))),
+        E("IF", 0x10A, condition=E("CMP_E", size=4, left=V(t0, 4), right=C(0x9C402000, 4))),
+        E("SET_VAR", 0x10C, dest=t1, src=V(rest1, 4)),
+        E("SET_VAR", 0x10C, dest=rest2, src=E("SUB", size=4, left=V(rest1, 4), right=C(0x10404, 4))),
+        E("IF", 0x112, condition=E("CMP_E", size=4, left=V(t1, 4), right=C(0x10404, 4))),
+        E("SET_VAR", 0x114, dest=t2, src=V(rest2, 4)),
+        E("SET_VAR", 0x114, dest=rest3, src=E("SUB", size=4, left=V(rest2, 4), right=C(4, 4))),
+        E("IF", 0x118, condition=E("CMP_E", size=4, left=V(t2, 4), right=C(4, 4))),
+        E("SET_VAR", 0x11C, dest=cond, src=E("CMP_E", size=4, left=V(rest3, 4), right=C(0x138, 4))),
     )
     found = {(c.value, c.context) for c in collect_ioctl_candidates(ILFunction(0, "", (), body))}
     assert found == {
-        (0x2D4400, "sub"), (0x2D4400, "cmp"), (0x335004, "sub"), (0x335004, "cmp"),
-        (0x335008, "sub"), (0x335008, "cmp"), (0x335140, "cmp"),
+        (0x9C402000, "sub"), (0x9C402000, "cmp"), (0x9C412404, "sub"), (0x9C412404, "cmp"),
+        (0x9C412408, "sub"), (0x9C412408, "cmp"), (0x9C412540, "cmp"),
     }
-    assert all(value != 0x60C04 for value, _ in found)  # the raw delta is never reported
+    assert is_plausible_ioctl(0x10404)  # the raw delta looks like a code by itself ...
+    assert all(value != 0x10404 for value, _ in found)  # ... but is never reported
 
 
 def test_deltas_reset_on_reassignment_and_calls():
