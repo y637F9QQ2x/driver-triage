@@ -874,6 +874,12 @@ class Function:
     def remove_user_function_tags_of_type(self, tag_type: str) -> None:
         self.function_tag_list = [t for t in self.function_tag_list if t.type.name != tag_type]
 
+    def remove_user_address_tag(self, addr: int, tag: Tag, arch: Any = None) -> None:
+        self.address_tags[addr] = [t for t in self.address_tags.get(addr, []) if t is not tag]
+
+    def remove_user_function_tag(self, tag: Tag) -> None:
+        self.function_tag_list = [t for t in self.function_tag_list if t is not tag]
+
     # types and display
     @property
     def has_user_type(self) -> bool:
@@ -1230,6 +1236,9 @@ class BinaryView:
 
     def remove_user_data_tags_of_type(self, addr: int, tag_type: str) -> None:
         self.data_tags[addr] = [t for t in self.data_tags.get(addr, []) if t.type.name != tag_type]
+
+    def remove_user_data_tag(self, addr: int, tag: Tag) -> None:
+        self.data_tags[addr] = [t for t in self.data_tags.get(addr, []) if t is not tag]
 
     def create_database(self, filename: str, progress_func: Any = None, settings: Any = None) -> bool:
         self.databases.append(filename)

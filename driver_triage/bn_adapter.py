@@ -131,7 +131,8 @@ _INTRINSIC_SCAN_FUNCTIONS = 50_000
 _INTRINSIC_SCAN_INSTRUCTIONS = 5_000_000
 _MAX_INTRINSIC_SITES = 4096
 #: Converted IL nodes the :class:`ILConverter` cache may keep alive (a miss re-converts deterministically).
-_CACHE_NODE_LIMIT = 4_000_000
+#: A converted node costs roughly 350 to 400 bytes of Python heap, so this keeps the cache near 200 MB.
+_CACHE_NODE_LIMIT = 500_000
 #: Code references read when collecting the functions that use an address.
 _MAX_CODE_REFS = 100_000
 #: Limits of a stored report (``TriageReport.from_dict``) that the analysis keeps to.
@@ -554,10 +555,13 @@ def _read_pointer(bv: Any, address: int, pointer_size: int) -> Optional[int]:
     return int.from_bytes(data, "little")
 
 
-def _is_code_address(bv: Any, address: int) -> bool:
+def _is_code_address(bv: Any, address: int, regions: Optional[Sequence[Tuple[int, int]]] = None) -> bool:
+    """``True`` for a function start or an address in a code section. ``regions`` are the code
+    sections (``_regions(bv, code=True)``) when the caller already has them: reading
+    ``bv.sections`` builds every Section object anew, so a loop must not do it per address."""
     if _get_function_at(bv, address) is not None:
         return True
-    for start, length in _regions(bv, code=True):
+    for start, length in (_regions(bv, code=True) if regions is None else regions):
         if start <= address < start + length:
             return True
     return False
@@ -673,6 +677,8 @@ class _Context:
     created: List[int] = field(default_factory=list)
     #: ``(region start, table)`` found by the data-section table scan (run once per analysis)
     scanned_tables: Optional[List[Tuple[int, Any]]] = None
+    #: code sections (``_regions(bv, code=True)``), read once per analysis by :func:`_table_sites`
+    code_regions: Optional[List[Tuple[int, int]]] = None
 
     def check(self, message: str = "") -> None:
         if self.cancelled is not None:
@@ -912,12 +918,23 @@ def _function_names(ctx: _Context, starts: Sequence[int]) -> Dict[int, str]:
 
 def _table_sites(ctx: _Context, spec: _Spec, tables: Sequence[Tuple[int, Any]]) -> List[IoctlSite]:
     sites: List[IoctlSite] = []
+    if ctx.code_regions is None:
+        ctx.code_regions = _regions(ctx.bv, code=True)
+    regions = ctx.code_regions
+    # Several compare sites (in one or many functions) often name the same table: read it once.
+    read_tables: Dict[Tuple[int, int, int], Any] = {}
     for start, ref in tables:
-        try:
-            table = read_ioctl_table(lambda a, n: _read(ctx.bv, a, n), ref.base, ref.stride, ref.code_offset,
-                                     ctx.pointer_size, lambda a: _is_code_address(ctx.bv, a))
-        except ParseError:
-            table = None
+        ctx.check()
+        key = (ref.base, ref.stride, ref.code_offset)
+        if key in read_tables:
+            table = read_tables[key]
+        else:
+            try:
+                table = read_ioctl_table(lambda a, n: _read(ctx.bv, a, n), ref.base, ref.stride, ref.code_offset,
+                                         ctx.pointer_size, lambda a: _is_code_address(ctx.bv, a, regions))
+            except ParseError:
+                table = None
+            read_tables[key] = table
         if table is None:
             continue
         ctx.notes.append(f"IOCTL dispatch table at 0x{table.base:x}: {len(table.entries)} entr(y/ies), stride "
@@ -1673,6 +1690,38 @@ def _remove_tag(bv: Any, address: int, start: int, tag_type: str, kind: str) -> 
         return False
 
 
+def _prune_tags(bv: Any, address: int, start: int, tag_type: str, kind: str, keep: Set[str]) -> int:
+    """Remove the ``tag_type`` tags of one placement whose text is not in ``keep`` (a finding
+    or IOCTL label the current run no longer reports); returns how many were removed."""
+    removed = 0
+    try:
+        if kind == "data":
+            owner = bv
+            tags = _safe_call(bv, "get_tags_at", address)
+        else:
+            owner = _get_function_at(bv, start)
+            if owner is None:
+                return 0
+            if kind == "function":
+                tags = _safe_call(owner, "get_function_tags", False, tag_type)
+            else:
+                tags = _safe_call(owner, "get_tags_at", address)
+        for tag in tags:
+            kind_name = _attr(_attr(tag, "type"), "name", _attr(tag, "type"))
+            if str(kind_name) != tag_type or str(_attr(tag, "data", "")) in keep:
+                continue
+            if kind == "data":
+                owner.remove_user_data_tag(address, tag)
+            elif kind == "function":
+                owner.remove_user_function_tag(tag)
+            else:
+                owner.remove_user_address_tag(address, tag)
+            removed += 1
+    except Exception:
+        pass
+    return removed
+
+
 def _type_available(bv: Any, name: str) -> bool:
     for getter in ("get_type_by_name", "import_library_type"):
         method = _attr(bv, getter)
@@ -1885,6 +1934,7 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
     comments_log: List[Tuple[int, int, str]] = []
     highlights_log: List[Tuple[int, int]] = []
     tags_log: List[Tuple[int, int, str, str]] = []
+    tag_texts: Dict[Tuple[int, int, str, str], Set[str]] = {}
     renames_log: List[Tuple[int, str]] = list(previous.renames)
     enums_log: List[Tuple[int, int, int, int]] = []
     function_comments_log: List[Tuple[int, str]] = []
@@ -1984,6 +2034,7 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
                 placed, added = outcome
                 if placed not in tags_log:
                     tags_log.append(placed)
+                tag_texts.setdefault(placed, set()).add(text)
                 if added:
                     result.tags += 1
         if options.apply_ioctl_enum:
@@ -1991,7 +2042,7 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
         _define_wdf(bv, report, options, result)
         if options.remove_stale_annotations and not previous.is_empty:
             result.removed += _remove_stale(bv, previous, comments_log, highlights_log, tags_log, enums_log,
-                                            previous.manual_comments)
+                                            previous.manual_comments, tag_texts)
     # 'Comment IOCTL Constants Here' may have stored a line since the log was loaded: keep it too
     latest = _load_log(bv)
     _store_log(bv, AnnotationLog(
@@ -2007,9 +2058,12 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
 
 def _remove_stale(bv: Any, previous: AnnotationLog, comments: Sequence[Tuple[int, int, str]],
                   highlights: Sequence[Tuple[int, int]], tags: Sequence[Tuple[int, int, str, str]],
-                  enums: Sequence[Tuple[int, int, int, int]], keep: Sequence[Tuple[int, int, str]] = ()) -> int:
+                  enums: Sequence[Tuple[int, int, int, int]], keep: Sequence[Tuple[int, int, str]] = (),
+                  tag_texts: Optional[Mapping[Tuple[int, int, str, str], Set[str]]] = None) -> int:
     """Remove what ``previous`` added and the current run did not; comment lines in
-    ``keep`` (requested by the user) are never removed."""
+    ``keep`` (requested by the user) are never removed. ``tag_texts`` maps each tag placement
+    of the current run to the texts it wants there: at a placement both runs tagged, tags of
+    that type with any other text (an outdated finding or label) are removed."""
     removed = 0
     current_comments = {(a, t) for a, _, t in comments} | {(a, t) for a, _, t in keep}
     for address, start, text in previous.comments:
@@ -2021,8 +2075,12 @@ def _remove_stale(bv: Any, previous: AnnotationLog, comments: Sequence[Tuple[int
             removed += 1
     current_tags = {(a, t) for a, _, t, _ in tags}
     for address, start, tag_type, kind in previous.tags:
-        if (address, tag_type) not in current_tags and _remove_tag(bv, address, start, tag_type, kind):
-            removed += 1
+        if (address, tag_type) not in current_tags:
+            if _remove_tag(bv, address, start, tag_type, kind):
+                removed += 1
+        elif tag_texts is not None and (address, start, tag_type, kind) in tag_texts:
+            removed += _prune_tags(bv, address, start, tag_type, kind,
+                                   tag_texts[(address, start, tag_type, kind)])
     current_enums = {(a, v) for a, _, v, _ in enums}
     for row in previous.enums:
         if (row[0], row[2]) not in current_enums and _drop_enum(bv, row):
@@ -2159,12 +2217,17 @@ def _cancel_requested(cancelled: CancelFn) -> bool:
 
 def store_report(bv: Any, report: TriageReport) -> bool:
     """Store ``report`` in the view's metadata.  A report that could not be read back
-    (``TriageReport.from_json``) is not stored; the error names the reason."""
+    (``TriageReport.from_json``) is not stored; the error names the reason, and the report of an
+    earlier run is removed so that it is never shown as the result of this run."""
     text = report.to_json()
     try:
         TriageReport.from_json(text)
     except ParseError as exc:
         _log("error", f"the report was not stored because it could not be read back: {exc}")
+        try:
+            bv.remove_metadata(METADATA_KEY)
+        except Exception:
+            pass  # nothing stored yet, or metadata unavailable
         return False
     try:
         bv.store_metadata(METADATA_KEY, text)

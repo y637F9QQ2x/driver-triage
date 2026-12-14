@@ -159,7 +159,7 @@ class TriageReport:
                 "overwritten": [
                     {"offset": s.offset, "value": s.value, "address": s.address, "via_extension": s.via_extension,
                      "fill": s.fill}
-                    for s in self.dispatch.overwritten
+                    for s in self.dispatch.overwritten[:_MAX_OVERWRITTEN]
                 ],
             },
             "wdf": None if self.wdf is None else _bind_info_to_dict(self.wdf),
@@ -177,7 +177,8 @@ class TriageReport:
             "handlers": [_handler_to_dict(h) for h in self.handlers],
             "risk": {
                 "findings": [
-                    {"severity": f.severity, "category": f.category, "title": f.title, "detail": f.detail,
+                    {"severity": f.severity, "category": f.category, "title": f.title[:_MAX_TEXT],
+                     "detail": f.detail[:_MAX_TEXT],
                      "ioctl": f.ioctl, "address": f.address}
                     for f in self.risk.findings
                 ],
@@ -325,22 +326,39 @@ class TriageReport:
 
 # ------------------------------------------------------------------ JSON helpers
 
-# A string token also ends at the end of the text (optionally after one trailing backslash), so an
-# unterminated string is consumed in one pass instead of being re-scanned from every quote inside it
-# (that made the pre-scan quadratic). Valid JSON tokenises exactly as before; invalid text is still
-# rejected by ``json.loads``.
-_JSON_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*(?:"|\\?\Z)|[\[\]{}]', re.S)
+# The depth pre-scan finds the next quote or bracket with a plain character-class search and then
+# consumes a string body with a match bounded to _MAX_JSON_STRING characters, so no single C-level
+# regex call walks an unbounded token (one 8 MiB string used to hold the GIL for seconds). Every string
+# of a valid report is far shorter: texts are capped at _MAX_TEXT code points and ``json.dumps`` escapes
+# a code point to at most 12 characters. An unterminated string still ends the scan (``json.loads``
+# rejects it); a longer string is rejected here.
+_MAX_JSON_STRING = 16 * _MAX_TEXT
+_JSON_SPECIAL_RE = re.compile(r'["\[\]{}]')
+_JSON_STRING_BODY_RE = re.compile(r'(?:[^"\\]|\\.){0,%d}' % _MAX_JSON_STRING, re.S)
 
 
 def _check_json_depth(text: str, limit: int) -> None:
     depth = 0
-    for match in _JSON_TOKEN_RE.finditer(text):
+    pos = 0
+    size = len(text)
+    while True:
+        match = _JSON_SPECIAL_RE.search(text, pos)
+        if match is None:
+            return
         token = match.group()
-        if token in ("[", "{"):
+        pos = match.end()
+        if token == '"':
+            end = _JSON_STRING_BODY_RE.match(text, pos).end()
+            if end >= size or (end == size - 1 and text[end] == "\\"):
+                return  # unterminated string: json.loads rejects the text
+            if text[end] != '"':
+                raise ParseError("JSON string too long")
+            pos = end + 1
+        elif token in ("[", "{"):
             depth += 1
             if depth > limit:
                 raise ParseError("JSON nested too deeply")
-        elif token in ("]", "}"):
+        else:
             depth = max(0, depth - 1)
 
 
@@ -478,16 +496,28 @@ _FACT_SETS_V2 = ("probed_kinds", "user_pointer_sources", "unprobed_sources", "in
                  "zero_min_size_retrievals")
 
 
+_MAX_FACT_ITEMS = 4096
+_MAX_FACT_NAME = 256
+_MAX_OVERWRITTEN = 4096
+_MAX_INTERFACES = 10_000
+
+
+def _bounded_names(names: Any) -> List[str]:
+    """``names`` sorted and held to the limits :func:`_handler_from` accepts, so that every report
+    the analysis produces can be read back (an over-long symbol name is cut, extra names dropped)."""
+    return sorted({name[:_MAX_FACT_NAME] for name in names})[:_MAX_FACT_ITEMS]
+
+
 def _handler_to_dict(handler: HandlerInfo) -> Dict[str, Any]:
     facts = None
     if handler.facts is not None:
         f = handler.facts
         facts = {flag: getattr(f, flag) for flag in _FACT_FLAGS + _FACT_FLAGS_V2}
-        facts["referenced_names"] = sorted(f.referenced_names)
+        facts["referenced_names"] = _bounded_names(f.referenced_names)
         facts["functions_analyzed"] = f.functions_analyzed
         for name in _FACT_SETS_V2:
-            facts[name] = sorted(getattr(f, name))
-        facts["probe_sites"] = sorted(f.probe_sites)
+            facts[name] = _bounded_names(getattr(f, name))
+        facts["probe_sites"] = sorted(f.probe_sites)[:_MAX_FACT_ITEMS]
     return {"major": handler.major, "address": handler.address, "name": handler.name,
             "framework": handler.framework, "facts": facts}
 
@@ -503,10 +533,10 @@ def _handler_from(obj: _Obj, v2: bool = True) -> HandlerInfo:
         values: Dict[str, Any] = {flag: f.boolean(flag) for flag in _FACT_FLAGS}
         if v2:
             values.update({flag: f.boolean(flag) for flag in _FACT_FLAGS_V2})
-            values.update({name: frozenset(f.texts(name, 4096, 256)) for name in _FACT_SETS_V2})
-            values["probe_sites"] = frozenset(f.integers("probe_sites", 4096))
+            values.update({name: frozenset(f.texts(name, _MAX_FACT_ITEMS, _MAX_FACT_NAME)) for name in _FACT_SETS_V2})
+            values["probe_sites"] = frozenset(f.integers("probe_sites", _MAX_FACT_ITEMS))
         facts = HandlerFacts(
-            referenced_names=frozenset(f.texts("referenced_names", 4096, 256)),
+            referenced_names=frozenset(f.texts("referenced_names", _MAX_FACT_ITEMS, _MAX_FACT_NAME)),
             functions_analyzed=f.integer("functions_analyzed", 0, 1_000_000),
             **values,
         )
@@ -561,7 +591,8 @@ def _site_from(obj: _Obj, v2: bool) -> IoctlSite:
 
 def _exposure_to_dict(exposure: DeviceExposure) -> Dict[str, Any]:
     return {"level": exposure.level, "devices": list(exposure.devices), "links": list(exposure.links),
-            "user_paths": list(exposure.user_paths), "sddl": list(exposure.sddl), "interfaces": exposure.interfaces,
+            "user_paths": list(exposure.user_paths), "sddl": list(exposure.sddl),
+            "interfaces": max(0, min(exposure.interfaces, _MAX_INTERFACES)),
             "missing_secure_open": list(exposure.missing_secure_open), "exclusive": exposure.exclusive,
             "default_security": exposure.default_security, "world_sddl": list(exposure.world_sddl),
             "reasons": list(exposure.reasons)}

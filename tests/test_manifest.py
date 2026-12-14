@@ -72,7 +72,7 @@ def test_metadata_values():
     assert MANIFEST["platforms"] == ["Darwin", "Linux", "Windows"]
     assert set(MANIFEST["installinstructions"]) == set(MANIFEST["platforms"]) <= VALID_PLATFORMS
     assert all(isinstance(v, str) for v in MANIFEST["installinstructions"].values())
-    assert MANIFEST["version"] == "1.0.1"
+    assert MANIFEST["version"] == "1.0.2"
     assert re.fullmatch(r"\d+\.\d+\.\d+", MANIFEST["version"])
     assert MANIFEST["minimumbinaryninjaversion"] == 10601
     assert MANIFEST["author"] == "Kazuma Matsumoto"

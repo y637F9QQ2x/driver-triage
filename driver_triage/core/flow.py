@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .dispatch import irp_layout, wdf_params_layout
 from .il import (
@@ -140,6 +140,8 @@ HELPER_CALLEE_PREFIXES = ("WPP_SF_", "WPP_RECORDER_", "WppRecorder", "WppAutoLog
 MAX_TRAVERSAL_NODES = 400_000
 _MAX_DEPTH = 512
 _MAX_SUBTREE_NODES = 20_000
+#: visited nodes between two cancellation polls of analyze_function
+_CHECK_INTERVAL = 4096
 _MAX_RESULTS = 4096
 _U32 = 0xFFFFFFFF
 
@@ -842,6 +844,10 @@ class _Collector:
         self.folded: Set[int] = set()
         self.pending: Dict[int, Tuple[Any, ...]] = {}
         self.truncated = False
+        #: cancellation poll and the node budget shared by all branch sub-traversals (set by
+        #: analyze_function; sub-collectors never map branches, so they never use them)
+        self.check: Optional[Callable[[], None]] = None
+        self.branch_budget = MAX_TRAVERSAL_NODES
 
     # -------------------------------------------------------------- results
     def _flag(self, name: str) -> None:
@@ -956,13 +962,22 @@ class _Collector:
         """
         if not isinstance(body, ILExpr):
             return None, None, None
+        if self.branch_budget <= 0:  # the shared sub-traversal budget is spent: facts unknown
+            return body.address or None, None, None
+        limit = min(_MAX_SUBTREE_NODES, self.branch_budget)
         sub = _Collector(self.ps, self.flow.clone(), strict=self.strict, wdf_calls=self.wdf_calls,
                          max_results=64, mapping=False)
         sub.deltas = dict(self.deltas)
         with_data: Optional[int] = None
         plain: Optional[int] = None
+        check = self.check
+        visited = 0
         try:
-            for node, address, post in _traverse([body], _MAX_SUBTREE_NODES):
+            for node, address, post in _traverse([body], limit):
+                if not post:
+                    visited += 1
+                    if check is not None and visited % _CHECK_INTERVAL == 0:
+                        check()
                 if not post and with_data is None and node.op in CALL_OPS:
                     target = _direct_target(node, self.ps)
                     dest = strip_wrappers(node.get("dest"))
@@ -974,7 +989,11 @@ class _Collector:
                             plain = target
                 sub.visit(node, address, post)
         except _Truncated:
-            pass
+            if limit < _MAX_SUBTREE_NODES:  # cut short by the shared budget, not the subtree cap
+                self.branch_budget = 0
+                return body.address or None, None, None
+        finally:
+            self.branch_budget -= visited
         callee = with_data if with_data is not None else plain
         facts = BranchFacts(
             input_length_checks=tuple(sorted(sub.in_checks))[:16],
@@ -1304,11 +1323,15 @@ def analyze_function(
     wdf_calls: Optional[Mapping[int, str]] = None,
     max_results: int = _MAX_RESULTS,
     max_nodes: int = MAX_TRAVERSAL_NODES,
+    check: Optional[Callable[[], None]] = None,
 ) -> FunctionAnalysis:
     """Analyse one function (an :class:`ILFunction`, an expression or an iterable of
     expressions) whose parameters carry ``seeds`` (``{param index: Label}``).
 
-    ``wdf_calls`` maps call addresses to resolved KMDF function names.
+    ``wdf_calls`` maps call addresses to resolved KMDF function names. ``check`` is called
+    every :data:`_CHECK_INTERVAL` visited nodes (including the per-branch sub-traversals) and
+    may raise to cancel. The sub-traversals of all branches share a budget of ``max_nodes``
+    nodes; once it is spent, further branches are recorded without callee and facts.
     """
     params: Tuple[ILVar, ...] = ()
     start = 0
@@ -1330,8 +1353,16 @@ def analyze_function(
                 flow.labels[var.ident] = label
     collector = _Collector(pointer_size, flow, strict=strict, wdf_calls=dict(wdf_calls or {}),
                            max_results=max_results)
+    collector.check = check
+    collector.branch_budget = max(0, max_nodes)
     try:
+        countdown = _CHECK_INTERVAL
         for node, address, post in _traverse(roots, max_nodes):
+            if check is not None:
+                countdown -= 1
+                if countdown <= 0:
+                    countdown = _CHECK_INTERVAL
+                    check()
             collector.visit(node, address, post)
     except _Truncated:
         collector.truncated = True

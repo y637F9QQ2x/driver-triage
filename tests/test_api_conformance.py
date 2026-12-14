@@ -58,11 +58,12 @@ CLASS_METHODS = {
                                       "update_analysis_and_wait", "undoable_transaction", "begin_undo_actions",
                                       "commit_undo_actions", "show_markdown_report", "get_comment_at",
                                       "set_comment_at", "get_tags_at", "import_library_type", "get_type_by_name",
-                                      "create_database"],
+                                      "create_database", "remove_user_data_tag", "remove_metadata"],
     ("function.py", "Function"): ["set_comment_at", "get_comment_at", "set_user_instr_highlight", "get_instr_highlight",
                                   "add_tag", "get_function_tags", "get_tags_at", "remove_user_function_tags_of_type",
                                   "remove_user_address_tags_of_type", "set_user_type", "set_int_display_type",
-                                  "get_int_display_type", "get_constants_referenced_by", "get_llil_at"],
+                                  "get_int_display_type", "get_constants_referenced_by", "get_llil_at",
+                                  "remove_user_function_tag", "remove_user_address_tag"],
     ("types.py", "Symbol"): ["__init__"],
 }
 CLASS_ATTRIBUTES = {

@@ -113,7 +113,8 @@ def analyze_handler_graph(
         if wdf_calls is not None and mlil is not None:
             calls = wdf_calls(mlil)
         result = tuple(
-            analyze_function(fn, pointer_size, child_seeds, strict=strict, wdf_calls=calls, max_nodes=max_nodes)
+            analyze_function(fn, pointer_size, child_seeds, strict=strict, wdf_calls=calls, max_nodes=max_nodes,
+                             check=check)
             if fn is not None else None
             for fn in (mlil, hlil)
         )
