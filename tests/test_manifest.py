@@ -156,7 +156,7 @@ def test_pyproject_header_and_coverage_gate():
 
 def test_ci_matrix_and_release_workflow():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "os: [ubuntu-latest, windows-latest, macos-latest]" in ci
+    assert "os: [ubuntu-latest, windows-latest]" in ci
     assert 'python-version: ["3.10", "3.11", "3.12", "3.13"]' in ci and "fail-fast: false" in ci
     assert "coverage run -m pytest" in ci and "coverage report" in ci
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
