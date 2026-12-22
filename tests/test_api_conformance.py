@@ -63,7 +63,7 @@ CLASS_METHODS = {
                                   "add_tag", "get_function_tags", "get_tags_at", "remove_user_function_tags_of_type",
                                   "remove_user_address_tags_of_type", "set_user_type", "set_int_display_type",
                                   "get_int_display_type", "get_constants_referenced_by", "get_llil_at",
-                                  "remove_user_function_tag", "remove_user_address_tag"],
+                                  "remove_user_function_tag", "remove_user_address_tag", "__contains__"],
     ("types.py", "Symbol"): ["__init__"],
 }
 CLASS_ATTRIBUTES = {

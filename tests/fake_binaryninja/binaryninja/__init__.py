@@ -829,8 +829,9 @@ class Function:
     def highest_address(self) -> int:
         return self.start + max(1, self.size) - 1
 
-    def contains(self, address: int) -> bool:
-        return self.start <= address < self.start + max(1, self.size)
+    def __contains__(self, value: Any) -> bool:
+        # the real Function.__contains__ tests whether one of its basic blocks holds the address
+        return isinstance(value, int) and self.start <= value < self.start + max(1, self.size)
 
     def set_comment_at(self, addr: int, comment: str) -> None:
         if comment:
@@ -1089,7 +1090,7 @@ class BinaryView:
         return [f for f in self.functions if f.start == addr]
 
     def get_functions_containing(self, addr: int, plat: Any = None) -> List[Function]:
-        return [f for f in self.functions if f.contains(addr)]
+        return [f for f in self.functions if addr in f]
 
     def get_functions_by_name(self, name: str, plat: Any = None, ordered_filter: Any = None) -> List[Function]:
         return [f for f in self.functions if f.name == name]

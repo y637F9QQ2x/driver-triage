@@ -2,7 +2,7 @@
 # This file only configures the development tools.
 [project]
 name = "driver-triage"
-version = "1.0.2"
+version = "1.0.3"
 description = "Recovers WDM/KMDF dispatch routines and IOCTL codes and flags IOCTL risks"
 readme = "README.md"
 requires-python = ">=3.10"

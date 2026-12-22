@@ -57,6 +57,8 @@ class GraphResult:
     budget_hit: bool = False
     #: ``(kind, function start, address)`` of user-pointer reads with no probe on their call path
     unprobed: Tuple[Tuple[str, int, int], ...] = ()
+    #: starts of functions whose analysis hit a result or branch cap (see ``FunctionAnalysis.capped``)
+    capped: Tuple[int, ...] = ()
 
 
 def _key(seeds: Mapping[int, Label]) -> SeedKey:
@@ -88,6 +90,7 @@ def analyze_handler_graph(
     order: List[int] = []
     ordered: Set[int] = set()  # the members of ``order``, for O(1) budget checks
     truncated: Set[int] = set()
+    capped: Set[int] = set()
     unprobed: Set[Tuple[str, int, int]] = set()
     state = {"budget": False, "visits": 0}
     visit_limit = max(1, max_functions) * MAX_VISITS_FACTOR
@@ -124,6 +127,8 @@ def analyze_handler_graph(
         if any(fn is not None and fn.truncated for fn in (mlil, hlil)) or any(
                 a is not None and a.truncated for a in result):
             truncated.add(start)
+        if any(a is not None and a.capped for a in result):
+            capped.add(start)
         analyses[key] = result  # type: ignore[assignment]
         return analyses[key]
 
@@ -195,6 +200,7 @@ def analyze_handler_graph(
         unavailable=tuple(sorted(missing)),
         budget_hit=bool(state["budget"]),
         unprobed=tuple(sorted(unprobed)),
+        capped=tuple(sorted(capped)),
     )
 
 

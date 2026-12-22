@@ -366,6 +366,9 @@ class FunctionAnalysis:
     sources: Tuple[Tuple[str, int], ...] = ()
     local_probe: bool = False
     truncated: bool = False
+    #: ``True`` when a result cap (candidates, partial comparisons, tables) refused new items or a
+    #: branch was larger than the per-branch traversal cap (its facts are then unknown)
+    capped: bool = False
 
 
 # ------------------------------------------------------------------------ state
@@ -844,6 +847,8 @@ class _Collector:
         self.folded: Set[int] = set()
         self.pending: Dict[int, Tuple[Any, ...]] = {}
         self.truncated = False
+        #: a cap refused a new candidate, partial or table, or a branch exceeded _MAX_SUBTREE_NODES
+        self.capped = False
         #: cancellation poll and the node budget shared by all branch sub-traversals (set by
         #: analyze_function; sub-collectors never map branches, so they never use them)
         self.check: Optional[Callable[[], None]] = None
@@ -858,7 +863,7 @@ class _Collector:
 
     def _add(self, value: Optional[int], address: int, context: str, derived: bool,
              must_be_strict: bool = False) -> None:
-        if value is None or len(self.results) >= self.max_results:
+        if value is None:
             return
         if derived:
             if context != "function" and not is_plausible_ioctl(value, strict=False):
@@ -867,12 +872,22 @@ class _Collector:
             return
         key = (value, address, context)
         existing = self.results.get(key)
-        if existing is None or (derived and not existing.derived):
+        if existing is None:
+            if len(self.results) >= self.max_results:  # the cap limits new keys; known ones are still upgraded
+                self.capped = True
+                return
+            self.results[key] = ConstantUse(value, address, context, derived)
+        elif derived and not existing.derived:
             self.results[key] = ConstantUse(value, address, context, derived)
 
     def _partial(self, kind: str, value: int, address: int) -> None:
-        if len(self.partials) < self.max_results:
-            self.partials.setdefault((kind, value, address), PartialUse(kind, value, address))
+        key = (kind, value, address)
+        if key in self.partials:
+            return
+        if len(self.partials) >= self.max_results:
+            self.capped = True
+            return
+        self.partials[key] = PartialUse(kind, value, address)
 
     # ------------------------------------------------------------ comparisons
     def _cmp_values(self, node: ILExpr, address: int) -> List[Tuple[int, str, bool]]:
@@ -947,8 +962,12 @@ class _Collector:
         offset += extra
         if base is None or not 0 <= offset < 0x1000:
             return
-        if len(self.tables) < 64:
-            self.tables.setdefault((address, base), (base, stride, offset, induction))
+        if (address, base) in self.tables:
+            return
+        if len(self.tables) >= 64:
+            self.capped = True
+            return
+        self.tables[(address, base)] = (base, stride, offset, induction)
 
     # ---------------------------------------------------------------- branches
     def _branch_info(self, body: Any) -> Tuple[Optional[int], Optional[int], Optional[BranchFacts]]:
@@ -992,6 +1011,11 @@ class _Collector:
             if limit < _MAX_SUBTREE_NODES:  # cut short by the shared budget, not the subtree cap
                 self.branch_budget = 0
                 return body.address or None, None, None
+            # The branch is larger than the subtree cap: what was not visited may hold the length
+            # check or the probe, so its facts are unknown (never reported as complete). A callee
+            # that receives request data is the first one in traversal order, so it stays valid.
+            self.capped = True
+            return body.address or None, with_data, None
         finally:
             self.branch_budget -= visited
         callee = with_data if with_data is not None else plain
@@ -1405,4 +1429,5 @@ def analyze_function(
         sources=tuple(sorted(collector.sources.items())),
         local_probe=bool(flags.get("probe") or flags.get("inline_probe")),
         truncated=collector.truncated,
+        capped=collector.capped,
     )

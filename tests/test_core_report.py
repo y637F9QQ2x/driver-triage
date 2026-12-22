@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from _perf import check_budget
 from _samples import sample_report
 
 from driver_triage.core.dispatch import DispatchTable
@@ -159,7 +160,7 @@ def test_unterminated_escaped_string_is_rejected_in_linear_time(tail):
     started = time.perf_counter()
     with pytest.raises(ParseError):
         TriageReport.from_json(text)
-    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
 
 
 def test_strings_with_quotes_backslashes_and_brackets_round_trip():

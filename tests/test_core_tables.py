@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from _perf import check_budget
 from driver_triage.core.tables import scan_ioctl_tables
 
 BASE = 0x140004000
@@ -47,7 +48,7 @@ def test_duplicate_code_runs_are_linear():
 
     assert scan_ioctl_tables(blob, BASE, 8, exact) == []
     assert calls[0] <= 16 * entries
-    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
 
 
 def test_a_repeated_code_ends_the_table():

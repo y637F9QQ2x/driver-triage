@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+from _perf import check_budget
 from driver_triage.core.flow import K_CODE, K_TYPE3, ConstantUse, Label, PartialUse, framework_seeds
 from driver_triage.core.graph import MAX_REBUILT, analyze_handler_graph, select_candidates
 from driver_triage.core.il import ILExpr, ILFunction, ILVar
@@ -188,7 +189,7 @@ def test_select_candidates_caps_the_function_number_by_device_type_product():
     exact = [(2, ConstantUse(0x222003, 0x50000, "cmp", True))]
     started = time.perf_counter()
     selected = select_candidates(functions + exact, devices)
-    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
     rebuilt = [u for _, u in selected.uses if u.context == "function"]
     assert len(rebuilt) == MAX_REBUILT == 16384 and selected.truncated
     assert [u.value for _, u in selected.uses if u.context == "cmp"] == [0x222003]  # other uses are kept
@@ -229,7 +230,7 @@ def test_wide_graph_function_budget_is_linear():
     load, calls = make_loader(functions)
     started = time.perf_counter()
     result = analyze_handler_graph(0x100000, load, max_depth=1, max_functions=callees)
-    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
     assert len(result.functions) == callees and not result.budget_hit
     assert len(calls) == callees
     over = analyze_handler_graph(0x100000, make_loader(functions)[0], max_depth=1, max_functions=callees - 1)

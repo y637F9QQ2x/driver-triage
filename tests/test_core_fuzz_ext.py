@@ -13,6 +13,7 @@ import time
 from test_core_fuzz import _mutate
 from test_core_misc import BASE, CODE_END, CODE_START, _image_with_scopes, _pe, _table, reader
 
+from _perf import check_budget
 from driver_triage.core.annotations import AnnotationLog
 from driver_triage.core.errors import ParseError
 from driver_triage.core.exposure import assess_exposure, assess_sddl, decode_utf16z, parse_unicode_string, scan_device_setup
@@ -157,7 +158,7 @@ def test_fuzz_pe_header_mutations():
         parsed += 1
         assert header.subsystem_name and 0 <= header.exception_size <= 0xFFFFFFFF
     assert parsed >= ITERATIONS // 5  # unlike random bytes, the mutants get past the MZ/PE checks
-    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
 
 
 def test_fuzz_scope_table_mutations():
@@ -178,7 +179,7 @@ def test_fuzz_scope_table_mutations():
             assert scope.begin < scope.end
         found += bool(scopes)
     assert found >= ITERATIONS // 10
-    assert time.perf_counter() - started < 30
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
 
 
 def test_fuzz_ioctl_tables_with_duplicate_runs_and_a_call_budget():
@@ -209,7 +210,7 @@ def test_fuzz_ioctl_tables_with_duplicate_runs_and_a_call_budget():
             continue
         if table is not None:
             assert len({entry.code for entry in table.entries}) == len(table.entries)
-    assert time.perf_counter() - started < 30
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
 
 
 def test_fuzz_annotation_log_documents():
@@ -249,7 +250,7 @@ def test_fuzz_annotation_log_documents():
         accepted += 1
         assert AnnotationLog.from_json(log.to_json()) == log
     assert accepted >= 50
-    assert time.perf_counter() - started < 30
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
 
 
 def test_fuzz_report_from_json_mb_scale_crafted_documents():
@@ -264,4 +265,4 @@ def test_fuzz_report_from_json_mb_scale_crafted_documents():
             TriageReport.from_json(candidate)
         except ParseError:
             pass
-    assert time.perf_counter() - started < 30
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)

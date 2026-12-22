@@ -96,12 +96,20 @@ class DeviceCall:
         return None
 
 
+_MAX_SCAN_STATEMENTS = 250_000
+_MAX_DEVICE_CALLS = 256
+
+
 @dataclass(frozen=True)
 class DeviceScan:
     calls: Tuple[DeviceCall, ...] = ()
     #: every string handed to ``RtlInitUnicodeString`` in the function
     init_strings: Tuple[StringRef, ...] = ()
     applies_security: bool = False
+    #: statements past the scan cap that were not read
+    skipped_statements: int = 0
+    #: device calls refused because ``calls`` reached its cap
+    dropped_calls: int = 0
 
 
 def _name_of(node: Any) -> str:
@@ -138,6 +146,7 @@ def scan_device_setup(fn: ILFunction, pointer_size: int = 8, wdf_calls: Optional
     calls: List[DeviceCall] = []
     init: List[StringRef] = []
     applies = False
+    dropped = 0
 
     def stack_of(expr: Any) -> Optional[int]:
         expr = strip_wrappers(expr)
@@ -174,7 +183,7 @@ def scan_device_setup(fn: ILFunction, pointer_size: int = 8, wdf_calls: Optional
             return StringRef("wchar", global_strings[address])
         return StringRef("unicode_string", address)
 
-    for stmt in fn.body[:250_000]:
+    for stmt in fn.body[:_MAX_SCAN_STATEMENTS]:
         op = stmt.op
         if op in ("SET_VAR", "SET_VAR_FIELD"):
             dest, src = stmt.get("dest"), stmt.get("src")
@@ -238,7 +247,9 @@ def scan_device_setup(fn: ILFunction, pointer_size: int = 8, wdf_calls: Optional
                     if target is not None and target >= 0x10000:
                         global_strings[target] = buffer
         roles = DEVICE_APIS.get(name)
-        if roles is not None and len(calls) < 256:
+        if roles is not None and len(calls) >= _MAX_DEVICE_CALLS:
+            dropped += 1
+        elif roles is not None:
             strings: List[Tuple[str, StringRef]] = []
             values: List[Tuple[str, int]] = []
             for role, index in sorted(roles.items(), key=lambda item: item[1]):
@@ -258,7 +269,7 @@ def scan_device_setup(fn: ILFunction, pointer_size: int = 8, wdf_calls: Optional
             if isinstance(var, ILVar):
                 consts.pop(var.ident, None)
                 addr_vars.pop(var.ident, None)
-    return DeviceScan(tuple(calls), tuple(init), applies)
+    return DeviceScan(tuple(calls), tuple(init), applies, max(0, len(fn.body) - _MAX_SCAN_STATEMENTS), dropped)
 
 
 # ------------------------------------------------------------------------ strings
@@ -409,6 +420,9 @@ class DeviceExposure:
     default_security: bool = False  # named WDM device without an explicit security descriptor
     world_sddl: Tuple[str, ...] = ()
     reasons: Tuple[str, ...] = field(default=())
+    #: ``(list name, full count)`` of every list cut to :data:`MAX_EXPOSURE_ITEMS` (or the reasons to
+    #: :data:`MAX_EXPOSURE_REASONS`); not stored in a report, the analysis notes it there instead
+    omitted: Tuple[Tuple[str, int], ...] = field(default=(), compare=False)
 
     @property
     def is_empty(self) -> bool:
@@ -486,12 +500,19 @@ def assess_exposure(
     else:
         level = EXPOSURE_UNKNOWN
     user_paths = tuple(p for p in (user_mode_path(link) for link in links) if p)
+    missing_unique = tuple(dict.fromkeys(missing))
+    full = (("device names", len(devices)), ("symbolic links", len(links)), ("user-mode paths", len(user_paths)),
+            ("SDDL strings", len(sddls)), ("devices without FILE_DEVICE_SECURE_OPEN", len(missing_unique)),
+            ("world-accessible SDDL strings", len(world)))
+    omitted = [(label, count) for label, count in full if count > MAX_EXPOSURE_ITEMS]
+    if len(reasons) > MAX_EXPOSURE_REASONS:
+        omitted.append(("exposure reasons", len(reasons)))
     # The lists are capped at what a stored report may hold (TriageReport.from_dict), so a
-    # report with many device objects can still be read back.
+    # report with many device objects can still be read back; ``omitted`` records each cut.
     return DeviceExposure(
         level=level, devices=tuple(devices[:MAX_EXPOSURE_ITEMS]), links=tuple(links[:MAX_EXPOSURE_ITEMS]),
         user_paths=user_paths[:MAX_EXPOSURE_ITEMS], sddl=tuple(sddls[:MAX_EXPOSURE_ITEMS]),
-        interfaces=interfaces, missing_secure_open=tuple(dict.fromkeys(missing))[:MAX_EXPOSURE_ITEMS],
+        interfaces=interfaces, missing_secure_open=missing_unique[:MAX_EXPOSURE_ITEMS],
         exclusive=exclusive, default_security=default_security, world_sddl=tuple(world[:MAX_EXPOSURE_ITEMS]),
-        reasons=tuple(reasons[:MAX_EXPOSURE_REASONS]),
+        reasons=tuple(reasons[:MAX_EXPOSURE_REASONS]), omitted=tuple(omitted),
     )

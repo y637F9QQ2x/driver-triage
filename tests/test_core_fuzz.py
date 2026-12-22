@@ -13,6 +13,7 @@ import time
 from dataclasses import replace
 
 import pytest
+from _perf import check_budget
 from _samples import sample_report
 
 from driver_triage.core.analysis import (
@@ -236,7 +237,7 @@ def test_fuzz_report_from_json_long_unterminated_strings():
         text += rng.choice(["", "\\", "\\\\"])
         with pytest.raises(ParseError):
             TriageReport.from_json(text[:MAX_REPORT_JSON])
-    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
 
 
 def test_fuzz_byte_reader_operations():

@@ -45,6 +45,8 @@ from .core.dispatch import (
 )
 from .core.errors import DriverTriageError, ParseError
 from .core.exposure import (
+    MAX_EXPOSURE_ITEMS,
+    MAX_EXPOSURE_REASONS,
     DeviceCall,
     DeviceExposure,
     StringRef,
@@ -77,9 +79,18 @@ from .core.ioctl import (
 )
 from .core.model import detect_driver_model
 from .core.options import AnalysisOptions
-from .core.pe import in_except_scope, parse_pe_header, parse_scope_tables
+from .core.pe import in_except_scope, parse_pe_header, scan_scope_tables
 from .core.prototypes import prototype_text, required_types, role_for_name
-from .core.report import MAX_ITEMS, AppliedChanges, CallbackEntry, IoctlSite, TriageReport, WdfCallSite, merge_notes
+from .core.report import (
+    MAX_ITEMS,
+    AppliedChanges,
+    CallbackEntry,
+    IoctlSite,
+    TriageReport,
+    WdfCallSite,
+    fit_report,
+    merge_notes,
+)
 from .core.risk import (
     DANGEROUS_IMPORTS,
     LEVEL_NOT_ASSESSED,
@@ -101,7 +112,7 @@ from .core.wdf import (
 )
 
 __all__ = [
-    "METADATA_KEY", "ANNOTATIONS_KEY", "AnalysisCancelled", "ILConverter", "ApplyResult", "view_pointer_size",
+    "METADATA_KEY", "REPORT_PRESENT_KEY", "ANNOTATIONS_KEY", "AnalysisCancelled", "ILConverter", "ApplyResult", "view_pointer_size",
     "view_image_base", "find_entry_functions", "collect_imports", "find_wdf_bind_info", "analyze_view",
     "apply_report", "store_report", "load_stored_report", "decode_constants_at", "comment_constants_at",
     "comment_constants_with_count", "decode_constants_with_confidence",
@@ -110,6 +121,8 @@ __all__ = [
 ]
 
 METADATA_KEY = "driver_triage.report"
+#: Small marker stored next to the report, so a menu's is_valid check never reads the report itself.
+REPORT_PRESENT_KEY = "driver_triage.report_present"
 ANNOTATIONS_KEY = "driver_triage.annotations"
 TAG_TYPE = "Driver Triage"
 TAG_TYPE_RISK = "Driver Triage Risk"
@@ -679,6 +692,8 @@ class _Context:
     scanned_tables: Optional[List[Tuple[int, Any]]] = None
     #: code sections (``_regions(bv, code=True)``), read once per analysis by :func:`_table_sites`
     code_regions: Optional[List[Tuple[int, int]]] = None
+    #: handler address -> (``"create"`` or ``"enable"``, error text or ``""``) from :func:`_prepare_handlers`
+    prepared: Dict[int, Tuple[str, str]] = field(default_factory=dict)
 
     def check(self, message: str = "") -> None:
         if self.cancelled is not None:
@@ -693,6 +708,11 @@ class _Context:
                 self.progress(message)
             except Exception:
                 pass
+
+    def warn(self, message: str) -> None:
+        """A note for data a cap or a failed read left out: logged at warn level and kept in the report."""
+        self.notes.append(message)
+        _log("warn", message)
 
     def take_budget(self) -> bool:
         if self.functions_used >= self.options.max_functions:
@@ -732,6 +752,7 @@ def _expand_stores(ctx: _Context, func: Any, param_index: int, depth: int, activ
     active.add(key)
     try:
         scan = scan_driver_object_stores(ir, param_index, ctx.pointer_size)
+        _note_dropped_stores(ctx, start, scan.dropped_global_stores, len(scan.global_stores))
         ctx.global_stores.extend(scan.global_stores)
         ctx.fast_io_fields.extend(scan.fast_io_fields)
         stores: List[DriverObjectStore] = []
@@ -745,6 +766,12 @@ def _expand_stores(ctx: _Context, func: Any, param_index: int, depth: int, activ
         return stores
     finally:
         active.discard(key)
+
+
+def _note_dropped_stores(ctx: _Context, start: int, dropped: int, kept: int) -> None:
+    if dropped:
+        ctx.warn(f"The function at 0x{start:x} makes at least {dropped + kept} constant stores to global addresses; "
+                 f"only the first {kept} were tracked, so FastIoDispatch members set by later stores may be missed.")
 
 
 def _fast_io_device_control(ctx: _Context, dispatch: DispatchTable) -> Optional[int]:
@@ -768,6 +795,7 @@ def _fast_io_device_control(ctx: _Context, dispatch: DispatchTable) -> Optional[
                 if not ir.params:  # global stores do not depend on the DRIVER_OBJECT parameter
                     ir = replace(ir, params=(ILVar("driver-triage:none", "", "other", 0),))
                 scan = scan_driver_object_stores(ir, 0, ctx.pointer_size)
+                _note_dropped_stores(ctx, ir.start, scan.dropped_global_stores, len(scan.global_stores))
                 candidates.extend(s.value for s in scan.global_stores if s.address == member)
         if not candidates:
             static = _read_pointer(ctx.bv, member, ctx.pointer_size)
@@ -822,48 +850,76 @@ def _handler_specs(dispatch: DispatchTable, callbacks: Sequence[CallbackEntry], 
     return specs
 
 
-def _ensure_function(ctx: _Context, address: int) -> Any:
-    """The function at ``address``; creates it / re-enables skipped analysis when allowed."""
+def _prepare_handlers(ctx: _Context, addresses: Sequence[int]) -> None:
+    """Create the missing handler functions and re-enable skipped analysis of handlers (when
+    allowed) in ONE undo group, then wait for Binary Ninja's analysis once; the outcome of
+    each address is kept in ``ctx.prepared`` for :func:`_ensure_function`."""
+    if not ctx.options.create_missing_functions:
+        return
     bv = ctx.bv
+    todo: List[Tuple[int, Any]] = []
+    for address in dict.fromkeys(addresses):
+        func = _get_function_at(bv, address)
+        if func is None or _attr(func, "analysis_skipped") is True:
+            todo.append((address, func))
+    if not todo:
+        return
+    maker = _attr(bv, "create_user_function") or _attr(bv, "add_function")
+    changed = False
+    with _undo_scope(bv):
+        for address, func in todo:
+            action = "create" if func is None else "enable"
+            if func is None and not callable(maker):
+                continue
+            try:
+                if func is None:
+                    maker(address)
+                else:
+                    func.analysis_skipped = False
+                changed = True
+                ctx.prepared[address] = (action, "")
+            except Exception as exc:
+                ctx.prepared[address] = (action, repr(exc))
+    waiter = _attr(bv, "update_analysis_and_wait")
+    if changed and callable(waiter):
+        try:
+            waiter()
+        except Exception as exc:
+            ctx.notes.append(f"Waiting for Binary Ninja's analysis of the created or re-enabled handler functions "
+                             f"failed: {exc!r}")
+
+
+def _ensure_function(ctx: _Context, address: int) -> Any:
+    """The function at ``address``; creates it / re-enables skipped analysis when allowed
+    (through :func:`_prepare_handlers`, which batches every handler into one undo group)."""
+    bv = ctx.bv
+    if address not in ctx.prepared:
+        _prepare_handlers(ctx, [address])
+    action, error = ctx.prepared.pop(address, ("", ""))
     func = _get_function_at(bv, address)
     if func is None:
         if not ctx.options.create_missing_functions:
             ctx.notes.append(f"No function defined at handler address 0x{address:x}; create one there (P) or enable "
                              f"'Create missing handler functions' and re-run.")
             return None
-        maker = _attr(bv, "create_user_function") or _attr(bv, "add_function")
-        if callable(maker):
-            try:
-                with _undo_scope(bv):
-                    maker(address)
-                waiter = _attr(bv, "update_analysis_and_wait")
-                if callable(waiter):
-                    waiter()
-                func = _get_function_at(bv, address)
-            except Exception as exc:
-                ctx.notes.append(f"Could not create a function at handler address 0x{address:x}: {exc!r}")
-                func = None
-        if func is None:
-            ctx.notes.append(f"No function defined at handler address 0x{address:x}.")
-            return None
+        if error:
+            ctx.notes.append(f"Could not create a function at handler address 0x{address:x}: {error}")
+        ctx.notes.append(f"No function defined at handler address 0x{address:x}.")
+        return None
+    if action == "create" and not error:
         ctx.created.append(address)
         ctx.notes.append(f"Created a function at handler address 0x{address:x} (it was referenced as a handler "
                          f"but undefined).")
-    if _attr(func, "analysis_skipped") is True:
-        if ctx.options.create_missing_functions:
-            try:
-                func.analysis_skipped = False
-                waiter = _attr(bv, "update_analysis_and_wait")
-                if callable(waiter):
-                    waiter()
-                ctx.notes.append(f"Binary Ninja had skipped analysis of 0x{address:x} (analysis.limits); it was "
-                                 f"re-enabled for this handler.")
-            except Exception as exc:
-                ctx.notes.append(f"Analysis of 0x{address:x} was skipped by Binary Ninja (analysis.limits) and could "
-                                 f"not be re-enabled: {exc!r}")
+    elif action == "enable":
+        if error:
+            ctx.notes.append(f"Analysis of 0x{address:x} was skipped by Binary Ninja (analysis.limits) and could "
+                             f"not be re-enabled: {error}")
         else:
-            ctx.notes.append(f"Analysis of handler 0x{address:x} was skipped by Binary Ninja (analysis.limits); "
-                             f"open it and choose to analyse it anyway, then re-run.")
+            ctx.notes.append(f"Binary Ninja had skipped analysis of 0x{address:x} (analysis.limits); it was "
+                             f"re-enabled for this handler.")
+    elif _attr(func, "analysis_skipped") is True and not ctx.options.create_missing_functions:
+        ctx.notes.append(f"Analysis of handler 0x{address:x} was skipped by Binary Ninja (analysis.limits); "
+                         f"open it and choose to analyse it anyway, then re-run.")
     return func
 
 
@@ -937,8 +993,13 @@ def _table_sites(ctx: _Context, spec: _Spec, tables: Sequence[Tuple[int, Any]]) 
             read_tables[key] = table
         if table is None:
             continue
-        ctx.notes.append(f"IOCTL dispatch table at 0x{table.base:x}: {len(table.entries)} entr(y/ies), stride "
-                         f"0x{table.stride:x} (compared at 0x{ref.address:x}).")
+        if table.truncated:
+            ctx.warn(f"IOCTL dispatch table at 0x{table.base:x}: at least {len(table.entries)} entr(y/ies), stride "
+                     f"0x{table.stride:x} (compared at 0x{ref.address:x}); the read stopped at the entry cap or at "
+                     f"unreadable data before a terminator, so later entries are not reported.")
+        else:
+            ctx.notes.append(f"IOCTL dispatch table at 0x{table.base:x}: {len(table.entries)} entr(y/ies), stride "
+                             f"0x{table.stride:x} (compared at 0x{ref.address:x}).")
         for entry in table.entries:
             sites.append(IoctlSite(entry.code, entry.address, start, "table", CONFIDENCE_HIGH, spec.major, True,
                                    entry.handler, entry.handler))
@@ -965,6 +1026,9 @@ def _scanned_tables(ctx: _Context) -> List[Tuple[int, Any]]:
                                            lambda a: _get_function_at(ctx.bv, a) is not None, check=ctx.check)
             except ParseError:
                 continue
+            if getattr(tables, "capped", False):
+                ctx.warn(f"The data scan of the section at 0x{start:x} found at least {len(tables)} possible IOCTL "
+                         f"dispatch tables and stopped there; later tables in it are not reported.")
             found.extend((start, table) for table in tables)
         ctx.scanned_tables = found
     return ctx.scanned_tables
@@ -974,8 +1038,13 @@ def _scan_tables_fallback(ctx: _Context, spec: _Spec) -> List[IoctlSite]:
     """Look for ``{code, handler}`` arrays in data sections when nothing else was found."""
     sites: List[IoctlSite] = []
     for _start, table in _scanned_tables(ctx):
-        ctx.notes.append(f"Possible IOCTL dispatch table at 0x{table.base:x} ({len(table.entries)} entries) found "
-                         f"by scanning data; it is not tied to a comparison in the handler.")
+        if table.truncated:
+            ctx.warn(f"Possible IOCTL dispatch table at 0x{table.base:x} (at least {len(table.entries)} entries; the "
+                     f"walk stopped at the entry cap) found by scanning data; it is not tied to a comparison in the "
+                     f"handler.")
+        else:
+            ctx.notes.append(f"Possible IOCTL dispatch table at 0x{table.base:x} ({len(table.entries)} entries) "
+                             f"found by scanning data; it is not tied to a comparison in the handler.")
         for entry in table.entries:
             sites.append(IoctlSite(entry.code, entry.address, spec.address, "table", CONFIDENCE_MEDIUM, spec.major,
                                    False, entry.handler, entry.handler))
@@ -1000,6 +1069,11 @@ def _analyze_spec(ctx: _Context, spec: _Spec, position: int = 1, total: int = 1)
     for start in result.truncated:
         ctx.notes.append(f"IL of function at 0x{start:x} exceeded the node budget and was truncated; IOCTL codes and "
                          f"handler facts from it may be incomplete (raise driver_triage.maxIlNodes).")
+    for start in result.capped:
+        codes = len({use.value for owner, use in result.candidates if owner == start})
+        ctx.warn(f"The function at 0x{start:x} has more IOCTL candidates, partial code comparisons, dispatch tables "
+                 f"or branch code than the per-function caps allow: at least {codes} IOCTL code(s) are reported "
+                 f"from it, the rest are left out, and the facts of over-large branches are not assessed.")
     selected = select_candidates(result.candidates, result.partials)
     if selected.truncated:
         numbers = len({use.value & 0xFFF for _, use in result.candidates if use.context == "function"})
@@ -1058,6 +1132,13 @@ def _exposure(ctx: _Context, roots: Sequence[int], framework: str) -> Tuple[Opti
             scan = scan_device_setup(ir, ctx.pointer_size, ctx.wdf_names(ir))
         except (ParseError, TypeError):
             continue
+        if scan.skipped_statements:
+            ctx.warn(f"The device-setup scan of the function at 0x{start:x} stopped after "
+                     f"{len(ir.body) - scan.skipped_statements} statements; {scan.skipped_statements} later "
+                     f"statement(s) were not checked for device-creation calls.")
+        if scan.dropped_calls:
+            ctx.warn(f"The function at 0x{start:x} makes at least {len(scan.calls) + scan.dropped_calls} "
+                     f"device-setup calls; only the first {len(scan.calls)} were assessed.")
         calls.extend(scan.calls)
         init.extend(scan.init_strings)
         applies = applies or scan.applies_security
@@ -1072,7 +1153,11 @@ def _exposure(ctx: _Context, roots: Sequence[int], framework: str) -> Tuple[Opti
     init_texts = [t for t in (_resolve_string(ctx.bv, ref, ctx.pointer_size) for ref in init[:4096]) if t]
     if not calls:
         return None, init_texts
-    return assess_exposure(calls, strings, applies_security=applies, framework=framework), init_texts
+    exposure = assess_exposure(calls, strings, applies_security=applies, framework=framework)
+    for label, count in exposure.omitted:
+        ctx.warn(f"Device exposure: at least {count} {label}; the report lists only the first "
+                 f"{MAX_EXPOSURE_REASONS if label == 'exposure reasons' else MAX_EXPOSURE_ITEMS}.")
+    return exposure, init_texts
 
 
 def _runtime_routines(ctx: _Context, init_texts: Sequence[str], imports: Sequence[str]) -> List[str]:
@@ -1114,14 +1199,27 @@ def _probes_outside_try(ctx: _Context, handlers: Sequence[HandlerInfo], image_ba
     if not sites:
         return []
     try:
-        scopes = parse_scope_tables(lambda rva, n: _read(ctx.bv, image_base + rva, n), header.exception_rva,
-                                    header.exception_size, size_of_image=header.size_of_image or 0xFFFFFFFF)
-    except ParseError:
+        scan = scan_scope_tables(lambda rva, n: _read(ctx.bv, image_base + rva, n), header.exception_rva,
+                                 header.exception_size, size_of_image=header.size_of_image or 0xFFFFFFFF)
+    except ParseError as exc:
+        ctx.warn(f"The exception directory could not be read ({exc}); whether the {len(sites)} ProbeForRead/"
+                 f"ProbeForWrite call site(s) run inside __try was not assessed.")
         return []
     result = []
+    unknown = []
     for address in sorted(sites):
-        if not in_except_scope(address - image_base, scopes):
-            result.append((address, _probe_name_at(ctx, address)))
+        rva = address - image_base
+        if in_except_scope(rva, scan.scopes):
+            continue
+        if scan.is_unknown(rva):  # its function's scope records are unknown: not assessed, never "outside"
+            unknown.append(address)
+            continue
+        result.append((address, _probe_name_at(ctx, address)))
+    if scan.skipped or scan.capped:
+        where = ", ".join(f"0x{a:x}" for a in unknown[:16]) + (" ..." if len(unknown) > 16 else "")
+        ctx.warn(f"The __try scope records of at least {scan.skipped} function(s) or fragment(s) could not be read"
+                 + (" (the scope scan reached its cap)" if scan.capped else "")
+                 + (f"; {len(unknown)} probe site(s) in them were not assessed: {where}." if unknown else "."))
     return result
 
 
@@ -1255,8 +1353,11 @@ def analyze_view(
             start = _int(_attr(func, "start", 0))
             calls = ctx.wdf_calls(ir)
             wdf_calls.extend(WdfCallSite(c.address, c.index, c.name, start) for c in calls)
-            for hit in resolve_wdf_callbacks(ir, calls, pointer_size,
-                                             lambda a: _read_pointer(bv, a, pointer_size)):
+            hits = resolve_wdf_callbacks(ir, calls, pointer_size, lambda a: _read_pointer(bv, a, pointer_size))
+            if getattr(hits, "truncated", False):
+                ctx.warn(f"KMDF config tracking in the function at 0x{start:x} reached its cap of tracked global "
+                         f"addresses; callbacks in static configs that are not tracked are not reported.")
+            for hit in hits:
                 callbacks.append(CallbackEntry(hit.name, hit.target, hit.source, hit.call_address, hit.major))
             dispatch_types.update(wdf_request_dispatch_types(ir, calls))
     elif "WdfVersionBind" in imports:
@@ -1270,6 +1371,8 @@ def analyze_view(
     runs: List[_HandlerRun] = []
     analysed: Dict[Tuple[int, str, Tuple[Tuple[int, Label], ...]], _HandlerRun] = {}
     specs = _handler_specs(dispatch, callbacks, dispatch_types)
+    # one undo group for every created or re-enabled handler: the IOCTL handlers and every dispatch routine
+    _prepare_handlers(ctx, [spec.address for spec in specs] + [entry.handler for entry in dispatch.entries])
     for position, spec in enumerate(specs, 1):
         key = (spec.address, spec.framework, spec.seeds)
         if key in analysed:  # one routine serving several majors is analysed once
@@ -1279,6 +1382,8 @@ def analyze_view(
             continue
         analysed[key] = run = _analyze_spec(ctx, spec, position, len(specs))
         runs.append(run)
+    for address in list(ctx.prepared):  # dispatch routines that are not IOCTL handlers: record their outcome
+        _ensure_function(ctx, address)
     # One handler per routine: findings and tags point at the routine that shows the problem
     # (risk pools the mitigations of the routines serving the same major).
     handlers: List[HandlerInfo] = []
@@ -1512,12 +1617,13 @@ def _role_text(report: TriageReport, address: int, name: str) -> str:
 
 
 def _containing_function(bv: Any, address: int, hint: int = 0) -> Any:
+    """The function whose basic blocks hold ``address`` (the ``hint`` function when it is one
+    of them), or ``None`` for an address outside every function, such as a data-table entry,
+    so that the caller annotates the view (a data comment or data tag) instead."""
     if hint:
         func = _get_function_at(bv, hint)
-        if func is not None:
-            contains = _attr(func, "contains")
-            if not callable(contains) or _safe_contains(func, address):
-                return func
+        if func is not None and _safe_contains(func, address):
+            return func
     try:
         funcs = bv.get_functions_containing(address)
     except Exception:
@@ -1525,16 +1631,15 @@ def _containing_function(bv: Any, address: int, hint: int = 0) -> Any:
     if funcs:
         # shared/overlapping code: prefer the function whose entry is closest before the address
         return max(funcs, key=lambda f: _int(_attr(f, "start", 0)))
-    if hint:
-        return _get_function_at(bv, hint)
     return None
 
 
 def _safe_contains(func: Any, address: int) -> bool:
+    """``address in func`` (``Function.__contains__``: one of its basic blocks holds the address)."""
     try:
-        return bool(func.contains(address))
+        return bool(address in func)
     except Exception:
-        return True
+        return False
 
 
 def _comment_target(bv: Any, address: int, hint: int) -> Tuple[Any, int]:
@@ -1917,7 +2022,8 @@ def _finding_tag_text(finding: Any) -> str:
     return f"[{finding.severity.upper()}] {finding.title}"[:512]
 
 
-def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOptions] = None) -> ApplyResult:
+def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOptions] = None, *,
+                 progress: Optional[ProgressFn] = None) -> ApplyResult:
     """Write names, prototypes, comments, highlights, tags, enum displays, symbols
     and types for ``report`` into ``bv`` (one undo action).
 
@@ -1926,10 +2032,18 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
     Existing comments are extended, never replaced, and re-applying the same
     report adds nothing new.  Comments, highlights, tags and enum displays that an
     earlier run added and that no longer apply are removed when
-    ``options.remove_stale_annotations`` is set.
+    ``options.remove_stale_annotations`` is set.  ``progress`` is told each phase.
     """
     options = options or AnalysisOptions()
     result = ApplyResult()
+
+    def phase(message: str) -> None:
+        if progress is not None:
+            try:
+                progress(message)
+            except Exception:
+                pass
+
     previous = _load_log(bv)
     comments_log: List[Tuple[int, int, str]] = []
     highlights_log: List[Tuple[int, int]] = []
@@ -1941,6 +2055,7 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
     with _undo_scope(bv):
         plan = sorted(_planned_names(report).items())
         if options.rename_handlers:
+            phase("renaming handlers")
             for address, base_name in plan:
                 func = _get_function_at(bv, address)
                 if func is None:
@@ -1967,6 +2082,7 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
                 except Exception as exc:
                     result.errors.append(f"rename 0x{address:x}: {exc!r}")
         if options.apply_prototypes:
+            phase("applying prototypes")
             cache: Dict[str, bool] = {}
             roles = {address: role_for_name(name) for address, name in plan}
             if report.driver_model != "unknown":  # never give a user-mode entry point a DriverEntry prototype
@@ -1982,6 +2098,7 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
                 except Exception as exc:
                     result.errors.append(f"prototype 0x{address:x}: {exc!r}")
         if options.annotate:
+            phase("adding comments")
             notes: List[Tuple[int, str, int]] = []
             for entry in report.dispatch.entries:
                 if entry.store_address:
@@ -2005,6 +2122,7 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
                 except Exception as exc:
                     result.errors.append(f"comment 0x{address:x}: {exc!r}")
         if options.highlight:
+            phase("highlighting METHOD_NEITHER sites")
             for site in report.ioctls[:_MAX_SITES_ANNOTATED]:
                 if site.address and decode_ioctl(site.code).is_method_neither:
                     try:
@@ -2016,6 +2134,7 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
                     except Exception as exc:
                         result.errors.append(f"highlight 0x{site.address:x}: {exc!r}")
         if options.add_tags and _ensure_tag_types(bv):
+            phase("adding tags")
             wanted: List[Tuple[int, int, str, str]] = []
             for handler in report.handlers:
                 where = MAJOR_FUNCTION_TABLE.get(handler.major, "") if handler.framework != "fastio" else "fast I/O"
@@ -2038,9 +2157,12 @@ def apply_report(bv: Any, report: TriageReport, options: Optional[AnalysisOption
                 if added:
                     result.tags += 1
         if options.apply_ioctl_enum:
+            phase("applying the IOCTL enum display")
             enums_log.extend(_apply_enum(bv, report, result))
+        phase("defining KMDF types")
         _define_wdf(bv, report, options, result)
         if options.remove_stale_annotations and not previous.is_empty:
+            phase("removing stale annotations")
             result.removed += _remove_stale(bv, previous, comments_log, highlights_log, tags_log, enums_log,
                                             previous.manual_comments, tag_texts)
     # 'Comment IOCTL Constants Here' may have stored a line since the log was loaded: keep it too
@@ -2224,13 +2346,18 @@ def store_report(bv: Any, report: TriageReport) -> bool:
         TriageReport.from_json(text)
     except ParseError as exc:
         _log("error", f"the report was not stored because it could not be read back: {exc}")
-        try:
-            bv.remove_metadata(METADATA_KEY)
-        except Exception:
-            pass  # nothing stored yet, or metadata unavailable
+        for key in (METADATA_KEY, REPORT_PRESENT_KEY):
+            try:
+                bv.remove_metadata(key)
+            except Exception:
+                pass  # nothing stored yet, or metadata unavailable
         return False
     try:
         bv.store_metadata(METADATA_KEY, text)
+        try:
+            bv.store_metadata(REPORT_PRESENT_KEY, 1)
+        except Exception as exc:
+            _log("warn", f"could not store the report marker: {exc!r}")
         return True
     except Exception as exc:
         _log("warn", f"could not store report metadata: {exc!r}")
@@ -2391,11 +2518,23 @@ def run_analysis(
     report = analyze_view(bv, options, progress=progress, cancelled=cancelled)
     if busy_note:
         report = replace(report, notes=merge_notes([busy_note], report.notes))
-    applied = apply_report(bv, report, options) if options.modifies_database else ApplyResult()
+    # Last chance to cancel: apply_report is one undo group, so it is either applied whole or not at all.
+    if cancelled is not None and _cancel_requested(cancelled):
+        raise AnalysisCancelled("analysis cancelled")
+    if options.modifies_database and progress is not None:
+        try:
+            progress("applying the results")
+        except Exception:
+            pass
+    applied = apply_report(bv, report, options, progress=progress) if options.modifies_database else ApplyResult()
     for error in applied.errors[:20]:
         _log("warn", error)
     created = report.applied.functions_created if report.applied is not None else ()
     if options.modifies_database or created:
         report = replace(report, applied=applied.to_changes(created))
+    fitted = fit_report(report)
+    if fitted is not report:
+        _log("warn", f"only {len(fitted.ioctls)} of {len(report.ioctls)} IOCTL sites fit in the stored report")
+        report = fitted
     store_report(bv, report)
     return report, applied

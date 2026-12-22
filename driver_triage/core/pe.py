@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import bisect
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Sequence, Set, Tuple
 
 from .errors import ParseError
@@ -19,7 +19,7 @@ from .reader import ByteReader, check_int
 
 __all__ = [
     "PeHeader", "parse_pe_header", "SUBSYSTEM_NATIVE", "SUBSYSTEM_NAMES", "MACHINE_NAMES", "ScopeRange",
-    "parse_scope_tables", "in_except_scope", "MAX_RUNTIME_FUNCTIONS",
+    "parse_scope_tables", "in_except_scope", "MAX_RUNTIME_FUNCTIONS", "ScopeScan", "scan_scope_tables",
 ]
 
 SUBSYSTEM_NATIVE = 1
@@ -104,6 +104,35 @@ class ScopeRange:
 ReadRva = Callable[[int, int], bytes]
 
 
+@dataclass(frozen=True)
+class ScopeScan:
+    """Result of :func:`scan_scope_tables`.
+
+    ``unknown`` lists the ``(begin, end)`` RVA ranges of functions whose scope records
+    could not be read (an unreadable unwind chain or ``UNWIND_INFO``) or were not read
+    because the scan reached :data:`MAX_RUNTIME_FUNCTIONS` scopes; an address in one of
+    them may or may not be guarded.  ``skipped`` counts those functions or fragments and
+    ``capped`` tells that the scan stopped at the cap.
+    """
+
+    scopes: Tuple[ScopeRange, ...] = ()
+    unknown: Tuple[Tuple[int, int], ...] = ()
+    skipped: int = 0
+    capped: bool = False
+    _begins: Tuple[int, ...] = field(default=(), init=False, repr=False, compare=False)
+    _reach: Tuple[int, ...] = field(default=(), init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        ranges = sorted(self.unknown)
+        object.__setattr__(self, "_begins", tuple(begin for begin, _ in ranges))
+        object.__setattr__(self, "_reach", tuple(itertools.accumulate((end for _, end in ranges), max)))
+
+    def is_unknown(self, rva: int) -> bool:
+        """``True`` when ``rva`` lies in a function whose scopes are unknown (O(log n))."""
+        i = bisect.bisect_right(self._begins, rva) - 1
+        return i >= 0 and self._reach[i] > rva
+
+
 def _read(read: ReadRva, rva: int, length: int) -> ByteReader:
     try:
         data = read(rva, length)
@@ -116,6 +145,13 @@ def _read(read: ReadRva, rva: int, length: int) -> ByteReader:
 
 def parse_scope_tables(read: ReadRva, exception_rva: int, exception_size: int,
                        *, size_of_image: int = 0xFFFFFFFF) -> Tuple[ScopeRange, ...]:
+    """``__try`` ranges of every x64 function that uses a C-specific handler (the
+    ``scopes`` of :func:`scan_scope_tables`, which also says which functions are unknown)."""
+    return scan_scope_tables(read, exception_rva, exception_size, size_of_image=size_of_image).scopes
+
+
+def scan_scope_tables(read: ReadRva, exception_rva: int, exception_size: int,
+                      *, size_of_image: int = 0xFFFFFFFF) -> ScopeScan:
     """``__try`` ranges of every x64 function that uses a C-specific handler.
 
     ``read(rva, length)`` returns image bytes.  A function split into several
@@ -128,15 +164,18 @@ def parse_scope_tables(read: ReadRva, exception_rva: int, exception_size: int,
     Unwind data whose language-specific part does not look like a scope table
     (count 1-256, every range inside one fragment of the function, begin < end)
     is ignored, so ``_GSHandlerCheck`` data and other handlers do not produce
-    bogus ranges.
+    bogus ranges.  Functions whose scope data cannot be read are listed in
+    :attr:`ScopeScan.unknown` rather than dropped without trace.
     """
     check_int(exception_rva, "exception_rva", 0, 0xFFFFFFFF)
     check_int(exception_size, "exception_size", 0, MAX_RUNTIME_FUNCTIONS * 12)
     if exception_size % 12:
         raise ParseError("exception directory size is not a multiple of 12")
     if not exception_size:
-        return ()
+        return ScopeScan()
     table = _read(read, exception_rva, exception_size)
+    unknown: List[Tuple[int, int]] = []
+    skipped = 0
     # primary unwind RVA -> (primary range, every fragment range of that function)
     functions: Dict[int, Tuple[Tuple[int, int], List[Tuple[int, int]]]] = {}
     # the same fragments as sets, so many entries sharing one UNWIND_INFO stay linear
@@ -150,6 +189,8 @@ def parse_scope_tables(read: ReadRva, exception_rva: int, exception_size: int,
         try:
             primary_begin, primary_end, primary_unwind = _primary_entry(read, begin, end, unwind, size_of_image)
         except ParseError:
+            unknown.append((begin, end))  # its function, and so its scopes, cannot be identified
+            skipped += 1
             continue
         entry = functions.setdefault(primary_unwind, ((primary_begin, primary_end), [(primary_begin, primary_end)]))
         known = seen_fragments.setdefault(primary_unwind, {(primary_begin, primary_end)})
@@ -157,15 +198,23 @@ def parse_scope_tables(read: ReadRva, exception_rva: int, exception_size: int,
             known.add((begin, end))
             entry[1].append((begin, end))
     scopes: List[ScopeRange] = []
-    for primary_unwind in sorted(functions):
+    capped = False
+    order = sorted(functions)
+    for position, primary_unwind in enumerate(order):
         _, ranges = functions[primary_unwind]
         try:
             scopes.extend(_scopes_of(read, ranges, primary_unwind, size_of_image))
         except ParseError:
+            unknown.extend(ranges)
+            skipped += 1
             continue
         if len(scopes) > MAX_RUNTIME_FUNCTIONS:
+            capped = True
+            for rest in order[position + 1:]:  # not read: their scopes are unknown
+                unknown.extend(functions[rest][1])
+                skipped += 1
             break
-    return tuple(scopes)
+    return ScopeScan(tuple(scopes), tuple(sorted(unknown)), skipped, capped)
 
 
 def _valid_entry(begin: int, end: int, unwind: int, size_of_image: int) -> bool:

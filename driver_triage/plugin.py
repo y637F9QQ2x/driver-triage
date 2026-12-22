@@ -11,6 +11,7 @@ import binaryninja
 
 from .bn_adapter import (
     METADATA_KEY,
+    REPORT_PRESENT_KEY,
     AnalysisCancelled,
     IoctlConstant,
     comment_constants_with_count,
@@ -480,9 +481,16 @@ def _can_analyze(bv: Any) -> bool:
 
 
 def _has_report(bv: Any) -> bool:
+    """Menu is_valid check (runs on the UI thread each time a menu is built): it reads the small
+    marker stored with the report, never the report itself."""
     if bv is None:
         return False
     try:
+        bv.query_metadata(REPORT_PRESENT_KEY)
+        return True
+    except Exception:
+        pass
+    try:  # a report stored by a version without the marker (read in full until the next analysis)
         bv.query_metadata(METADATA_KEY)
         return True
     except Exception:

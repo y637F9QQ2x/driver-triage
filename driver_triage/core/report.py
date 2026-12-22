@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .dispatch import MAJOR_FUNCTION_TABLE, DispatchEntry, DispatchTable, DriverObjectStore
@@ -19,7 +19,7 @@ __all__ = [
     "REPORT_FORMAT", "REPORT_VERSION", "SUPPORTED_VERSIONS", "MAX_REPORT_JSON", "MAX_JSON_DEPTH", "MAX_ITEMS",
     "MAX_NOTES", "IoctlSite",
     "WdfCallSite", "CallbackEntry", "AppliedChanges", "TriageReport", "render_markdown", "render_text",
-    "DRIVER_MODELS", "IOCTL_CONTEXTS", "sites_from_candidates", "merge_notes", "CONTEXT_LABELS",
+    "DRIVER_MODELS", "IOCTL_CONTEXTS", "sites_from_candidates", "merge_notes", "CONTEXT_LABELS", "fit_report",
 ]
 
 REPORT_FORMAT = "driver-triage-report"
@@ -137,7 +137,42 @@ class TriageReport:
         return self.dispatch.is_empty and not self.ioctls and self.wdf is None and not self.callbacks
 
     # ------------------------------------------------------------ serialisation
+    def _cut_notes(self) -> List[str]:
+        """Notes for the data :meth:`to_dict` cuts to the limits :meth:`from_dict` accepts."""
+        notes: List[str] = []
+        overwritten = len(self.dispatch.overwritten)
+        if overwritten > _MAX_OVERWRITTEN:
+            notes.append(f"{overwritten} overwritten DRIVER_OBJECT stores were found; the stored report keeps only "
+                         f"the first {_MAX_OVERWRITTEN}.")
+        for handler in self.handlers:
+            facts = handler.facts
+            if facts is None:
+                continue
+            groups = [("referenced names", facts.referenced_names)]
+            groups.extend((name.replace("_", " "), getattr(facts, name)) for name in _FACT_SETS_V2)
+            for label, names in groups:
+                unique = len({name[:_MAX_FACT_NAME] for name in names})
+                if unique > _MAX_FACT_ITEMS:
+                    notes.append(f"Handler at 0x{handler.address:x}: at least {unique} {label}; the stored report "
+                                 f"keeps only {_MAX_FACT_ITEMS}.")
+                long_names = sum(1 for name in names if len(name) > _MAX_FACT_NAME)
+                if long_names:
+                    notes.append(f"Handler at 0x{handler.address:x}: {long_names} {label} longer than "
+                                 f"{_MAX_FACT_NAME} characters are cut to that length in the stored report.")
+            if len(facts.probe_sites) > _MAX_FACT_ITEMS:
+                notes.append(f"Handler at 0x{handler.address:x}: {len(facts.probe_sites)} probe sites; the stored "
+                             f"report keeps only the first {_MAX_FACT_ITEMS}.")
+        long_texts = sum(1 for f in self.risk.findings if len(f.title) > _MAX_TEXT or len(f.detail) > _MAX_TEXT)
+        if long_texts:
+            notes.append(f"{long_texts} risk finding(s) have a title or detail longer than {_MAX_TEXT} characters; "
+                         f"the stored report cuts them to that length.")
+        if self.exposure is not None and self.exposure.interfaces > _MAX_INTERFACES:
+            notes.append(f"{self.exposure.interfaces} device interface registrations were counted; the stored report "
+                         f"records {_MAX_INTERFACES}.")
+        return notes
+
     def to_dict(self) -> Dict[str, Any]:
+        cut = self._cut_notes()
         return {
             "format": REPORT_FORMAT,
             "version": REPORT_VERSION,
@@ -185,7 +220,7 @@ class TriageReport:
                 "score": self.risk.score,
                 "level": self.risk.level,
             },
-            "notes": list(self.notes),
+            "notes": list(merge_notes(cut, self.notes)) if cut else list(self.notes),
             "exposure": None if self.exposure is None else _exposure_to_dict(self.exposure),
             "ioctl_mode": self.ioctl_mode,
             "options": {key: value for key, value in self.options},
@@ -1076,6 +1111,31 @@ def sites_from_candidates(candidates: Iterable[Any], function: int, confidence_o
             continue
         sites.append(IoctlSite(candidate.value, candidate.address, function, candidate.context, confidence))
     return sites
+
+
+def fit_report(report: TriageReport, limit: int = MAX_REPORT_JSON) -> TriageReport:
+    """``report`` itself when its JSON (:meth:`TriageReport.to_json`) fits in ``limit``
+    characters; otherwise a copy that keeps the first IOCTL sites that fit, with a note
+    that says how many of them were left out.  :data:`MAX_ITEMS` sites do not always fit in
+    :data:`MAX_REPORT_JSON`, so a report is fitted before it is stored."""
+    if len(report.to_json()) <= limit:
+        return report
+    total = len(report.ioctls)
+
+    def note(kept: int) -> str:
+        return (f"Only the first {kept} of {total} IOCTL sites are stored: the rest do not fit in the stored-report "
+                f"size limit ({limit} characters of JSON); all of them were assessed.")
+
+    # A note for ``kept`` sites is never longer than the note for ``total``, so reserving it is safe.
+    used = len(replace(report, ioctls=(), notes=merge_notes([note(total)], report.notes)).to_json())
+    kept = 0
+    for site in report.ioctls:
+        size = len(json.dumps(_site_to_dict(site), sort_keys=True, separators=(",", ":"))) + (1 if kept else 0)
+        if used + size > limit:
+            break
+        used += size
+        kept += 1
+    return replace(report, ioctls=report.ioctls[:kept], notes=merge_notes([note(kept)], report.notes))
 
 
 def merge_notes(*groups: Sequence[str]) -> Tuple[str, ...]:

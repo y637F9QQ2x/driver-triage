@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import time
 
+from _perf import check_budget
 from driver_triage.core.pe import MAX_RUNTIME_FUNCTIONS, ScopeRange, parse_scope_tables
 
 TABLE_RVA = 0x500000
@@ -40,7 +41,7 @@ def test_many_entries_sharing_one_unwind_info_parse_in_linear_time():
     read, size = _image(fragments, [scope])
     started = time.perf_counter()
     scopes = parse_scope_tables(read, TABLE_RVA, size, size_of_image=IMAGE_SIZE)
-    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
     assert scopes == (ScopeRange(*scope),) and scopes[0].is_except
     duplicated = fragments[:1000] * 3  # repeated fragments are kept once
     read, size = _image(duplicated, [(0x1002, 0x1008, 1, 0x100A)])

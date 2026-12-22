@@ -72,7 +72,7 @@ def test_metadata_values():
     assert MANIFEST["platforms"] == ["Darwin", "Linux", "Windows"]
     assert set(MANIFEST["installinstructions"]) == set(MANIFEST["platforms"]) <= VALID_PLATFORMS
     assert all(isinstance(v, str) for v in MANIFEST["installinstructions"].values())
-    assert MANIFEST["version"] == "1.0.2"
+    assert MANIFEST["version"] == "1.0.3"
     assert re.fullmatch(r"\d+\.\d+\.\d+", MANIFEST["version"])
     assert MANIFEST["minimumbinaryninjaversion"] == 10601
     assert MANIFEST["author"] == "Kazuma Matsumoto"
@@ -157,6 +157,7 @@ def test_pyproject_header_and_coverage_gate():
 def test_ci_matrix_and_release_workflow():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "os: [ubuntu-latest, windows-latest]" in ci
+    assert "macos" not in ci.lower()  # macOS runners are scarce: a cancelled job would fail the run
     assert 'python-version: ["3.10", "3.11", "3.12", "3.13"]' in ci and "fail-fast: false" in ci
     assert "coverage run -m pytest" in ci and "coverage report" in ci
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")

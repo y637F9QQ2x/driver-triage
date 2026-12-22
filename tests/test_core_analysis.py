@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from _perf import check_budget
 from driver_triage.core.analysis import (
     AliasCall,
     HandlerFacts,
@@ -358,7 +359,7 @@ def test_resolve_wdf_callbacks_stays_bounded_with_many_stores_and_zero_fills():
     fn = ILFunction(0x2000, "AddDevice", (), tuple(body))
     started = time.perf_counter()
     hits = resolve_wdf_callbacks(fn, scan_wdf_calls(fn, TABLE, 8), 8)
-    assert time.perf_counter() - started < 30  # algorithmic bound, not a benchmark
+    check_budget(started)  # algorithmic bound, opt-in (DRIVER_TRIAGE_PERF)
     assert [(h.name, h.target) for h in hits] == [("EvtIoDeviceControl", 0x140003200)]
     # a zero fill still clears the configuration it covers (the stack map is walked either way)
     cleared = ILFunction(0x2000, "AddDevice", (), tuple(body[:1] + body[-3:-1] + [

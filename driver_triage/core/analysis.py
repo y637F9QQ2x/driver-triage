@@ -28,7 +28,7 @@ from .wdf import WDF_FUNCTION_TABLE, callback_sources
 
 __all__ = [
     "AliasCall", "StoreScan", "GlobalStore", "scan_driver_object_stores", "WdfCall", "scan_wdf_calls",
-    "CallbackHit", "resolve_wdf_callbacks", "wdf_request_dispatch_types", "ConstantUse",
+    "CallbackHit", "CallbackHits", "resolve_wdf_callbacks", "wdf_request_dispatch_types", "ConstantUse",
     "collect_ioctl_candidates", "HandlerFacts", "analyze_handler", "normalize_import_name", "direct_callees",
     "MAX_STATEMENTS", "MIN_CODE_ADDRESS", "MIN_DATA_ADDRESS", "ZERO_FILL_ROUTINES", "WDF_REQUEST_TYPE_NAMES",
 ]
@@ -169,6 +169,8 @@ class StoreScan:
     ``global_stores`` lists constant stores to fixed addresses and
     ``fast_io_fields`` the ``(offset, value)`` stores made through the pointer
     assigned to ``DriverObject->FastIoDispatch`` (for example a pool allocation).
+    ``dropped_global_stores`` counts the constant global stores left out of
+    ``global_stores`` because the list reached its cap.
     """
 
     stores: Tuple[DriverObjectStore, ...] = ()
@@ -176,6 +178,7 @@ class StoreScan:
     events: Tuple[Any, ...] = ()
     global_stores: Tuple[GlobalStore, ...] = ()
     fast_io_fields: Tuple[Tuple[int, int], ...] = ()
+    dropped_global_stores: int = 0
 
 
 def _scaled_index(term: Any, scaled: Mapping[str, int]) -> Optional[int]:
@@ -250,6 +253,7 @@ def scan_driver_object_stores(fn: ILFunction, param_index: int = 0, pointer_size
     calls: Dict[Tuple[int, int], AliasCall] = {}
     events: List[Any] = []
     global_stores: List[GlobalStore] = []
+    dropped = [0]  # constant global stores refused by the cap
     ext_offset = layout.offset_of("DriverExtension")
     fast_io_offset = layout.offset_of("FastIoDispatch")
 
@@ -260,6 +264,8 @@ def scan_driver_object_stores(fn: ILFunction, param_index: int = 0, pointer_size
     def add_global(address: int, value: int, where: int) -> None:
         if len(global_stores) < _MAX_GLOBAL_STORES:
             global_stores.append(GlobalStore(_mask_pointer(address, pointer_size), value, where))
+        else:
+            dropped[0] += 1
 
     for stmt in statements:
         op = stmt.op
@@ -378,7 +384,7 @@ def scan_driver_object_stores(fn: ILFunction, param_index: int = 0, pointer_size
     if not fast_io and fast_io_stack is not None:
         fast_io = {k - fast_io_stack: v for k, v in stack_mem.items() if 0 <= k - fast_io_stack < 0x100}
     return StoreScan(tuple(stores), tuple(calls[key] for key in sorted(calls)), tuple(events),
-                     tuple(global_stores), tuple(sorted(fast_io.items())) if fast_io else ())
+                     tuple(global_stores), tuple(sorted(fast_io.items())) if fast_io else (), dropped[0])
 
 
 # ----------------------------------------------------------------------- KMDF calls
@@ -511,6 +517,14 @@ class CallbackHit:
     major: Optional[int] = None
 
 
+class CallbackHits(tuple):
+    """The :class:`CallbackHit` tuple :func:`resolve_wdf_callbacks` returns.  ``truncated`` is
+    ``True`` when the global-store overlay reached its cap, so callbacks of static configs
+    written after that point were not resolved (they are left out, never read stale)."""
+
+    truncated: bool = False
+
+
 def _stack_address(expr: Any, addr_vars: Mapping[str, int]) -> Optional[int]:
     """Stack offset designated by ``&var``, ``&var.field``, a pointer copy, or ``ptr + k``."""
     expr = strip_wrappers(expr)
@@ -576,7 +590,7 @@ def resolve_wdf_callbacks(
     calls: Sequence[WdfCall],
     pointer_size: int = 8,
     read_pointer: Optional[Callable[[int], Optional[int]]] = None,
-) -> Tuple[CallbackHit, ...]:
+) -> "CallbackHits":
     """Resolve callbacks passed to ``WdfDriverCreate``, ``WdfIoQueueCreate``,
     ``WdfDeviceInitSetFileObjectConfig``, ``WdfDeviceInitSetIoInCallerContextCallback``
     and ``WdfDeviceInitAssignWdmIrpPreprocessCallback``.
@@ -590,9 +604,12 @@ def resolve_wdf_callbacks(
     sources = {source.function: source for source in callback_sources(pointer_size)}
     pending = sorted((c for c in calls if c.name in sources), key=lambda c: (c.statement_index, c.address))
     if not pending:
-        return ()
+        return CallbackHits()
     stack: Dict[int, int] = {}
     memory: Dict[int, int] = {}
+    #: set once a store to a new global address was refused by the cap: from then on a static
+    #: config field that is not tracked may have been overwritten, so it is never read from the file
+    overflow = False
     addr_vars: Dict[str, int] = {}
     consts: Dict[str, int] = {}
     hits: List[CallbackHit] = []
@@ -636,7 +653,7 @@ def resolve_wdf_callbacks(
             for field_name, field_offset in source.fields:
                 address = static + field_offset
                 value = memory.get(address)
-                if value is None and read_pointer is not None:
+                if value is None and read_pointer is not None and not overflow:
                     try:
                         value = read_pointer(address)
                     except Exception:  # the reader belongs to the caller; never let it break the scan
@@ -677,12 +694,15 @@ def resolve_wdf_callbacks(
                     _store_stack(stack, base + target[1], stmt.size, value)
                 else:
                     address = _resolve_value(target[0], consts)
-                    if address is not None and len(memory) < _MAX_GLOBAL_STORES:
+                    if address is not None:
                         address = _mask_pointer(address + target[1], pointer_size)
+                        # the cap limits new addresses only: a tracked one is always updated or forgotten
                         if value is None:
                             memory.pop(address, None)
-                        else:
+                        elif address in memory or len(memory) < _MAX_GLOBAL_STORES:
                             memory[address] = value
+                        else:
+                            overflow = True
             continue
         if op in CALL_OPS:
             cleared = _zero_fill(stmt, addr_vars, consts)
@@ -698,7 +718,9 @@ def resolve_wdf_callbacks(
         for var in _written_vars(stmt):
             consts.pop(var.ident, None)
             addr_vars.pop(var.ident, None)
-    return tuple(hits)
+    result = CallbackHits(hits)
+    result.truncated = overflow
+    return result
 
 
 def wdf_request_dispatch_types(fn: ILFunction, calls: Sequence[WdfCall]) -> Tuple[int, ...]:

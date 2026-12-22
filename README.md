@@ -9,6 +9,12 @@ patterns that deserve a closer manual look.
 Everything the plugin reports is a heuristic starting point for review, not a
 vulnerability verdict.
 
+## Installation
+
+Install it through the Extension Manager (**Plugins > Manage Extensions**), or clone this
+repository into the Binary Ninja user plugins folder (**Plugins > Open Plugin Folder...**)
+and restart Binary Ninja.
+
 ## Quick start
 
 1. Open a driver (`.sys`) and run **Plugins > Driver Triage > Analyze Driver**. The
@@ -182,8 +188,8 @@ or the PE subsystem `NATIVE`); otherwise it is "unknown (not recognised as a ker
 driver)".
 
 **Annotations** (each can be switched off; the annotations of one run are one undo step;
-creating a missing handler function and re-enabling Binary Ninja's skipped analysis happen
-earlier and are undone separately):
+creating missing handler functions and re-enabling Binary Ninja's skipped analysis happen
+earlier, together as one undo step of their own, and are undone separately):
 - **Renaming:** only default-named (`sub_*`) functions are renamed (`DispatchDeviceControl`,
   `DispatchDefault` for a routine installed by a fill loop, `FastIoDeviceControl`,
   `EvtIoDeviceControl`, `Ioctl_00222003`, ...). Names you set and names from PDBs or
@@ -385,6 +391,12 @@ real API's Python sources (only parsed, never imported) when an installation is 
 the usual folders or `DRIVER_TRIAGE_BN_PYTHON` points at one, and is skipped otherwise.
 `coverage report` fails when the combined line and branch coverage of `driver_triage/core`
 is below 90%.
+
+| Variable | Effect |
+|---|---|
+| `DRIVER_TRIAGE_BN_PYTHON` | Binary Ninja's `python` folder, for the API conformance and integration tests |
+| `DRIVER_TRIAGE_SAMPLES` | JSON manifest of drivers and expected results, for the integration tests |
+| `DRIVER_TRIAGE_PERF` | Set to `1` to also assert the wall-clock budgets of the algorithmic-bound tests (off by default; the tests always run their work and functional checks) |
 
 `driver_triage/core` is pure Python (standard library only) and has no Binary Ninja
 dependency; `bn_adapter.py` converts Binary Ninja IL into the core's small IL model and
