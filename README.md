@@ -11,8 +11,8 @@ vulnerability verdict.
 
 ## Installation
 
-Install it through the Extension Manager (**Plugins > Manage Extensions**), or clone this
-repository into the Binary Ninja user plugins folder (**Plugins > Open Plugin Folder...**)
+Install it through the Extension Manager (Plugins > Manage Extensions), or clone this
+repository into the Binary Ninja user plugins folder (Plugins > Open Plugin Folder...)
 and restart Binary Ninja.
 
 ## Quick start
@@ -23,15 +23,13 @@ and restart Binary Ninja.
 2. Browse the results in the report window, in the **Tags** sidebar (tag types
    *Driver Triage* and *Driver Triage Risk*) and in the renamed, typed and commented
    functions.
-3. **Show Last Report** and **Export Report...** become available once a report has been
-   stored in the database. **Remove Annotations...** undoes what the plugin added.
-4. Right-click an instruction and choose **Plugins > Driver Triage > Decode IOCTL
+3. Right-click an instruction and choose **Plugins > Driver Triage > Decode IOCTL
    Constants Here** to decode the constants of that instruction.
 
 ## Commands
 
-All commands live under **Plugins > Driver Triage** (the two "Here" commands are also in
-the right-click menu of an instruction).
+All commands are under **Plugins > Driver Triage**. The two "Here" commands work on the
+selected instruction and are also in its right-click menu.
 
 | Command | Enabled | What it does |
 |---|---|---|
@@ -45,7 +43,9 @@ the right-click menu of an instruction).
 
 ## What the analysis does
 
-**IOCTL decoding.** Splits a code into device type, function, method and access exactly
+### IOCTL decoding
+
+The plugin splits a code into device type, function, method and access exactly
 like the `CTL_CODE` macro, with the `FILE_DEVICE_*` device-type names and the names of
 about 850 documented IOCTL, FSCTL and SMART codes (`IOCTL_DISK_*`, `IOCTL_STORAGE_*`,
 `FSCTL_*`, `IOCTL_SCSI_*`, `IOCTL_USB_*`, ...) as Microsoft publishes them in its
@@ -57,7 +57,9 @@ use the other ranges for their own codes (a vendor `0x00220030` is not
 name (shared/vendor range)*: it does not lower any severity and is not used for the
 `DRIVER_TRIAGE_IOCTL` enum member, which is then `IOCTL_<code>`.
 
-**WDM dispatch table.** Starting at the entry function and functions named
+### WDM dispatch table
+
+Starting at the entry function and functions named
 `DriverEntry`, `GsDriverEntry`, `FxDriverEntry` or `FxDriverEntryWorker`, the MLIL is
 scanned for constant stores through the `DRIVER_OBJECT` parameter, its copies and
 pointers derived from it (`p = DriverObject + 0x70`): `MajorFunction[0..27]`,
@@ -68,12 +70,16 @@ single slots. Functions that receive the `DRIVER_OBJECT` are followed up to the 
 depth. Overwritten assignments are listed in the report (possible re-registration).
 AMD64/ARM64 and x86 layouts are supported.
 
-**Fast I/O.** `FAST_IO_DISPATCH.FastIoDeviceControl` is resolved from constant stores
+### Fast I/O
+
+`FAST_IO_DISPATCH.FastIoDeviceControl` is resolved from constant stores
 into a global, pool or stack table, from the static table in the image, or from the
 functions that write that member. It is analysed as an IOCTL handler whose buffers are
 always raw user pointers.
 
-**KMDF.** The `WDF_BIND_INFO` structure is located through its pointer to the
+### KMDF
+
+The `WDF_BIND_INFO` structure is located through its pointer to the
 `L"KmdfLibrary"` component string (legacy and KMDF 1.25+ layouts). From it the plugin
 - names the `WdfFunctions_01xxx` table pointer and resolves `WdfFunctions[i](...)` calls
   (also through a register copy and the Control Flow Guard dispatch pointer),
@@ -85,8 +91,10 @@ always raw user pointers.
 - optionally defines a `WDFFUNCTIONS` structure (typed `PFN_WDF*` members when the type
   libraries provide them) and applies a pointer to it on the table variable.
 
-**Control-code handlers.** `IRP_MJ_DEVICE_CONTROL`, `IRP_MJ_INTERNAL_DEVICE_CONTROL` and
-`IRP_MJ_FILE_SYSTEM_CONTROL` dispatch routines, `FastIoDeviceControl`, KMDF
+### Control-code handlers
+
+The handlers analysed are the `IRP_MJ_DEVICE_CONTROL`, `IRP_MJ_INTERNAL_DEVICE_CONTROL`
+and `IRP_MJ_FILE_SYSTEM_CONTROL` dispatch routines, `FastIoDeviceControl`, KMDF
 `EvtIoDeviceControl`/`EvtIoInternalDeviceControl`, `EvtIoInCallerContext` (where
 `WdfRequestRetrieveUnsafeUser*Buffer` and probing must happen), `EvtIoDefault` (when no
 `EvtIoDeviceControl` exists or device-control requests are routed to it) and WDM IRP
@@ -101,7 +109,9 @@ mitigating evidence (probes, length comparisons, MDL NULL checks) found in any r
 the same major and framework counts for all of them, because, for example, a probe in
 `EvtIoInCallerContext` protects the buffer the queue callback later uses.
 
-**IOCTL / FSCTL extraction.** The value of `IoControlCode` (from the stack location,
+### IOCTL / FSCTL extraction
+
+The value of `IoControlCode` (from the stack location,
 KMDF's `IoControlCode` parameter, `WDF_REQUEST_PARAMETERS` or fast I/O) is followed
 through copies, extensions, subtraction chains (`a = code - 0x2D4400; if (a == 4)`),
 shifts and masks. Codes compared with it, `switch` case values and switch bases are
@@ -133,7 +143,9 @@ logging helper (`WPP_SF_*`, `WppAutoLogTrace`, `DbgPrintEx`, `McTemplateK0*`, ET
 TraceLogging writers) or compiler support code, nor an unnamed `f(&local, 0, n)` (a
 `memset` without a symbol). A branch that only calls such helpers has no handling callee.
 
-**Device exposure.** In the entry and AddDevice/`EvtDriverDeviceAdd` call graphs the
+### Device exposure
+
+In the entry and AddDevice/`EvtDriverDeviceAdd` call graphs the
 plugin resolves `IoCreateDevice`, `IoCreateDeviceSecure`/`WdmlibIoCreateDeviceSecure`,
 `IoCreateSymbolicLink`, `IoRegisterDeviceInterface` and the KMDF equivalents
 (`WdfDeviceInitAssignName`, `WdfDeviceInitAssignSDDLString`,
@@ -142,7 +154,10 @@ exclusivity), including their `UNICODE_STRING` arguments (from `RtlInitUnicodeSt
 stack strings or static `UNICODE_STRING`s). The report lists the device names, links and
 the path to open from user mode (`\\.\Name`), and rates the SDDL strings.
 
-**Risk findings** (each with the address it refers to):
+### Risk findings
+
+Each finding carries the address it refers to.
+
 - `METHOD_NEITHER` IOCTLs reachable from user mode (documented Microsoft codes one level
   lower; a code with only a possible SDK name keeps the vendor severity); codes seen only
   under `IRP_MJ_INTERNAL_DEVICE_CONTROL` are informational (user mode cannot send them)
@@ -160,10 +175,10 @@ the path to open from user mode (`\\.\Name`), and rates the SDDL strings.
   fragment).
 - KMDF: unsafe buffer retrieval without probing, raw IRP access, request buffers
   retrieved with `MinimumRequiredSize` 0.
-- Buffered/direct I/O: `SystemBuffer` used without any length comparison (per IOCTL
-  branch where the branch is known), copy routines whose size is a request length,
-  `IoStatus.Information` set from a request length, `Irp->MdlAddress` used without a NULL
-  check, dispatch on the function number without checking the method bits.
+- Buffered/direct I/O: `SystemBuffer` read where no length comparison precedes it (per
+  IOCTL branch where the branch is known), copy routines whose size is a request length,
+  `IoStatus.Information` set from a request length, `Irp->MdlAddress` used before any NULL
+  check, and dispatch on the function number that ignores the method bits.
 - Dangerous kernel routines and privileged instructions (`wrmsr`, `rdmsr`, control-register
   writes, port I/O, descriptor-table loads, TLB/cache flushes): at their listed severity when
   referenced in a user-reachable IOCTL handler's call graph, one level lower when the routine
@@ -176,45 +191,53 @@ the path to open from user mode (`\\.\Name`), and rates the SDDL strings.
   that admit Everyone/Users/Authenticated Users, devices created without
   `FILE_DEVICE_SECURE_OPEN`.
 
-**Risk level and score.** The level is the severity of the worst finding; a report with
-only informational findings has no risk level ("NONE (informational findings only)").
-When nothing driver-specific was recovered (no dispatch routine, no IOCTL code, no KMDF
-binding) the level is **NOT ASSESSED** and the report says so first, because an empty
-result is not a clean bill of health. The score (0-100) adds, per finding category, the
+### Risk level and score
+
+The level is the severity of the worst finding. A report whose findings are all
+informational gets the level "NONE (informational findings only)". When the plugin
+recovers nothing driver-specific (not one dispatch routine, IOCTL code or KMDF binding),
+the level is `NOT ASSESSED` and the report says so first. An empty result is not a clean
+one here: the file may not be a kernel driver, Binary Ninja's analysis may be incomplete,
+or the driver registers its routines in a way the plugin does not follow. The score
+(0-100) adds, per finding category, the
 weight of its worst finding (critical 40, high 20, medium 8, low 3, info 0) plus 2 for
 each further finding of that category (at most 5 extra), capped at 100. The driver model
 is reported as WDM only with evidence (a recovered dispatch store, kernel-only imports
 or the PE subsystem `NATIVE`); otherwise it is "unknown (not recognised as a kernel
 driver)".
 
-**Annotations** (each can be switched off; the annotations of one run are one undo step;
-creating missing handler functions and re-enabling Binary Ninja's skipped analysis happen
-earlier, together as one undo step of their own, and are undone separately):
-- **Renaming:** only default-named (`sub_*`) functions are renamed (`DispatchDeviceControl`,
-  `DispatchDefault` for a routine installed by a fill loop, `FastIoDeviceControl`,
-  `EvtIoDeviceControl`, `Ioctl_00222003`, ...). Names you set and names from PDBs or
-  exports are kept; for the latter the role is added as a function comment.
-- **Prototypes:** recovered routines get their WDK prototype (`DRIVER_DISPATCH`,
-  `FAST_IO_DEVICE_CONTROL`, `EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL`, ...) when their type is
-  still the auto-generated one; WDK type names the view does not know (no type library)
-  are replaced by plain types.
-- **Comments, highlights, tags, enum display:** comments at dispatch assignments, IOCTL
-  compare sites and KMDF calls (existing comments are extended, never replaced), red
-  highlights at `METHOD_NEITHER` compare sites, tags at handlers, IOCTL sites and risk
-  findings, and the enum `DRIVER_TRIAGE_IOCTL` applied to the code constants at their
-  compare sites.
-- **Re-running:** a log of what was added is kept in the database
-  (`driver_triage.annotations`). Re-running adds nothing twice and, by default, removes
-  comments, highlights, tags and enum displays of the previous run that no longer apply.
-  Renames and prototypes are kept; **Remove Annotations...** also restores the renamed
-  functions' default names and removes the role comments and the comments of *Comment
-  IOCTL Constants Here* (applied prototypes, the `DRIVER_TRIAGE_IOCTL` and `WDFFUNCTIONS`
-  types and the `WdfFunctions_01xxx` symbol stay; use Undo right after a run to revert
-  those too).
-- When a handler address has no function, one is created there (and Binary Ninja's
-  skipped analysis of a handler is re-enabled); the report lists these changes under
-  *Applied changes* together with the renames and counts, and its *Options* line shows the
-  settings that produced it.
+### Annotations
+
+Each kind of annotation can be switched off (see Settings), and the annotations of one run
+are one undo step. Creating missing handler functions and re-enabling Binary Ninja's
+skipped analysis happen earlier, together as one undo step of their own, and are undone
+separately.
+
+Only default-named (`sub_*`) functions are renamed (`DispatchDeviceControl`,
+`DispatchDefault` for a routine installed by a fill loop, `FastIoDeviceControl`,
+`EvtIoDeviceControl`, `Ioctl_00222003`, ...). Names you set and names from PDBs or exports
+are kept; for the latter the role is added as a function comment.
+
+Recovered routines get their WDK prototype (`DRIVER_DISPATCH`, `FAST_IO_DEVICE_CONTROL`,
+`EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL`, ...) when their type is still the auto-generated
+one; WDK type names the view does not know (no type library) are replaced by plain types.
+
+Comments go at dispatch assignments, IOCTL compare sites and KMDF calls (existing comments
+are extended, never replaced). `METHOD_NEITHER` compare sites are highlighted red, tags
+mark handlers, IOCTL sites and risk findings, and the enum `DRIVER_TRIAGE_IOCTL` is
+applied to the code constants at their compare sites.
+
+A log of what was added is kept in the database (`driver_triage.annotations`). Re-running
+adds nothing twice and, by default, removes comments, highlights, tags and enum displays
+of the previous run that no longer apply. Renames and prototypes are kept. **Remove
+Annotations...** also restores the renamed functions' default names and removes the role
+comments and the comments of *Comment IOCTL Constants Here*; what it keeps is listed under
+Commands, and Undo right after a run reverts those too.
+
+When a handler address has no function, one is created there (and Binary Ninja's skipped
+analysis of a handler is re-enabled); the report lists these changes under *Applied
+changes* together with the renames and counts, and its *Options* line shows the settings
+that produced it.
 
 ## Settings
 
@@ -400,8 +423,12 @@ is below 90%.
 
 `driver_triage/core` is pure Python (standard library only) and has no Binary Ninja
 dependency; `bn_adapter.py` converts Binary Ninja IL into the core's small IL model and
-applies results back. No network access, no telemetry, nothing is executed from analysed
-data. Python 3.10 or newer.
+applies results back. Python 3.10 or newer.
+
+`tests/test_core_static.py` rejects imports of `socket`, `urllib`, `http`, `subprocess`,
+`ctypes`, `pickle` and similar modules, and calls to `eval` and `exec`, anywhere in
+`driver_triage`, so the plugin has no network access or telemetry and executes nothing
+from the analysed data.
 
 ## License
 
