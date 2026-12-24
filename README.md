@@ -175,10 +175,10 @@ Each finding carries the address it refers to.
   fragment).
 - KMDF: unsafe buffer retrieval without probing, raw IRP access, request buffers
   retrieved with `MinimumRequiredSize` 0.
-- Buffered/direct I/O: `SystemBuffer` read where no length comparison precedes it (per
-  IOCTL branch where the branch is known), copy routines whose size is a request length,
-  `IoStatus.Information` set from a request length, `Irp->MdlAddress` used before any NULL
-  check, and dispatch on the function number that ignores the method bits.
+- Buffered/direct I/O: `SystemBuffer` read with no length comparison anywhere in the
+  handler (per IOCTL branch where the branch is known), copy routines whose size is a
+  request length, `IoStatus.Information` set from a request length, `Irp->MdlAddress` used
+  without a NULL check, and dispatch on the function number that ignores the method bits.
 - Dangerous kernel routines and privileged instructions (`wrmsr`, `rdmsr`, control-register
   writes, port I/O, descriptor-table loads, TLB/cache flushes): at their listed severity when
   referenced in a user-reachable IOCTL handler's call graph, one level lower when the routine
@@ -425,10 +425,10 @@ is below 90%.
 dependency; `bn_adapter.py` converts Binary Ninja IL into the core's small IL model and
 applies results back. Python 3.10 or newer.
 
-`tests/test_core_static.py` rejects imports of `socket`, `urllib`, `http`, `subprocess`,
-`ctypes`, `pickle` and similar modules, and calls to `eval` and `exec`, anywhere in
-`driver_triage`, so the plugin has no network access or telemetry and executes nothing
-from the analysed data.
+The plugin makes no network connections, sends no telemetry and executes nothing from
+the analysed data. `tests/test_core_static.py` rejects imports of `socket`, `urllib`,
+`http`, `subprocess`, `ctypes`, `pickle` and similar modules, and calls to `eval` and
+`exec`, anywhere in `driver_triage`.
 
 ## License
 
