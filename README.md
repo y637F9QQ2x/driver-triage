@@ -175,10 +175,10 @@ Each finding carries the address it refers to.
   fragment).
 - KMDF: unsafe buffer retrieval without probing, raw IRP access, request buffers
   retrieved with `MinimumRequiredSize` 0.
-- Buffered/direct I/O: `SystemBuffer` read with no length comparison anywhere in the
-  handler (per IOCTL branch where the branch is known), copy routines whose size is a
-  request length, `IoStatus.Information` set from a request length, `Irp->MdlAddress` used
-  without a NULL check, and dispatch on the function number that ignores the method bits.
+- Buffered/direct I/O: `SystemBuffer` read without any length comparison (per IOCTL
+  branch where the branch is known), copy routines whose size is a request length,
+  `IoStatus.Information` set from a request length, `Irp->MdlAddress` used without a NULL
+  check, and dispatch on the function number that ignores the method bits.
 - Dangerous kernel routines and privileged instructions (`wrmsr`, `rdmsr`, control-register
   writes, port I/O, descriptor-table loads, TLB/cache flushes): at their listed severity when
   referenced in a user-reachable IOCTL handler's call graph, one level lower when the routine
