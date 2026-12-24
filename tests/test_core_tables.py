@@ -79,5 +79,5 @@ def test_check_is_polled_and_can_cancel():
     with pytest.raises(_Cancelled):
         scan_ioctl_tables(struct.pack("<IIQ", 0x222003, 0, HANDLER) * 4096, BASE, 8, lambda address: True,
                           check=cancel)
-    # positional callers (the orchestrator adapter) are unaffected
+    # callers that pass no check argument are unaffected
     assert scan_ioctl_tables(blob, BASE, 8, lambda address: True, min_run=3, max_tables=4) == []
