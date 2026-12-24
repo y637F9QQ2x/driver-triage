@@ -204,7 +204,7 @@ def test_dispatch_default_is_independent():
     assert TriageReport().dispatch == DispatchTable(8)
 
 
-# ------------------------------------------------------------------------- options
+# options
 
 
 def test_options_defaults_and_validation():

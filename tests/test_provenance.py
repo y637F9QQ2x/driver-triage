@@ -36,7 +36,7 @@ def _import_generated(text: str, folder: Path) -> dict:
     return vars(module)
 
 
-# ---------------------------------------------------------------- the shipped tables
+# the shipped tables
 
 
 def test_generated_modules_carry_their_source_notices():
@@ -74,7 +74,7 @@ def test_shipped_tables_are_consistent():
         assert all(re.fullmatch(r"(?:IOCTL|FSCTL|SMART|OBSOLETE_IOCTL)_\w+", name) for name in names)
 
 
-# ---------------------------------------------------------------- the generator
+# the generator
 
 
 LICENSE_TEXT = "Example License\n\nCopyright (c) Example\n\nPermission is granted.\n"

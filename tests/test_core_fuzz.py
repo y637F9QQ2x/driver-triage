@@ -283,7 +283,7 @@ def test_fuzz_options_and_small_helpers():
         wdf_function_from_offset(anything, rng.choice([4, 8, 3]), rng.choice([None, 10, "x"]))
 
 
-# ----------------------------------------------------------------- IL robustness
+# IL robustness
 
 _OPS = ["SET_VAR", "SET_VAR_FIELD", "STORE", "STORE_STRUCT", "LOAD", "LOAD_STRUCT", "VAR", "CONST", "CONST_PTR",
         "IMPORT", "ADD", "SUB", "CALL", "TAILCALL", "ADDRESS_OF", "ADDRESS_OF_FIELD", "CMP_E", "CMP_UGT", "CASE",

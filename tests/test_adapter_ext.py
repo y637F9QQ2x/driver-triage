@@ -64,7 +64,7 @@ def _pe_header(subsystem=1, machine=0x8664, exception=(0, 0)):
     return bytes(data)
 
 
-# --------------------------------------------------------------------- converter
+# converter
 
 
 def test_converter_intrinsics_and_if_branch_addresses():
@@ -88,7 +88,7 @@ def test_converter_intrinsics_and_if_branch_addresses():
     assert out_of_range.get("true_address") is None and out_of_range.get("false_address") is None
 
 
-# ------------------------------------------------------------------------- KMDF
+# KMDF
 
 
 def build_kmdf_in_caller_view(probe=False):
@@ -174,7 +174,7 @@ def test_kmdf_wdm_preprocess_and_dispatching_routes_default_queue():
     assert any("WdfRequestTypeDeviceControl" in note for note in report.notes)
 
 
-# ----------------------------------------------------------------------- fast I/O
+# fast I/O
 
 
 def build_fastio_view(static=False, via_pool=False):
@@ -229,7 +229,7 @@ def test_fast_io_dispatch_without_device_control_adds_a_note():
     assert any("FastIoDeviceControl member could not be resolved" in note for note in report.notes)
 
 
-# ------------------------------------------------------------------ dispatch loops
+# dispatch loops
 
 
 def test_fill_loop_dispatch_and_dispatch_default_name():
@@ -247,7 +247,7 @@ def test_fill_loop_dispatch_and_dispatch_default_name():
     assert renamed[WDM["Pnp"]] == "DispatchDefault"
 
 
-# --------------------------------------------------------------------- exposure
+# exposure
 
 
 def build_exposed_view(sddl=None):
@@ -301,7 +301,7 @@ def test_runtime_routines_and_dynamic_resolution():
     assert report.risk.by_category("process_memory")[0].title == "Resolves MmCopyVirtualMemory at run time"
 
 
-# ------------------------------------------------------------------ driver model
+# driver model
 
 
 def test_user_mode_binary_is_not_reported_as_a_clean_wdm_driver():
@@ -318,7 +318,7 @@ def test_user_mode_binary_is_not_reported_as_a_clean_wdm_driver():
     assert analyze_view(native).driver_model == "WDM"
 
 
-# ------------------------------------------------------------------ robustness
+# robustness
 
 
 def test_missing_handler_function_is_created_and_reported():
@@ -377,7 +377,7 @@ def test_wait_for_analysis():
     assert "failed" in wait_for_analysis(bv, lambda m: (_ for _ in ()).throw(RuntimeError()))
 
 
-# ---------------------------------------------------------------- ioctl tables
+# ioctl tables
 
 
 def test_table_driven_dispatch_is_read_from_the_view():
@@ -419,7 +419,7 @@ def test_heuristic_mode_scans_data_for_tables():
     assert any("Possible IOCTL dispatch table" in n for n in report.notes)
 
 
-# ------------------------------------------------------------------ x64 __try check
+# x64 __try check
 
 
 def test_probe_outside_try_is_reported():
@@ -447,7 +447,7 @@ def test_probe_outside_try_is_reported():
     assert analyze_view(inside).risk.by_category("probe_outside_try") == ()
 
 
-# ------------------------------------------------------------- annotation lifecycle
+# annotation lifecycle
 
 
 def test_tags_prototypes_and_enum_displays():
@@ -569,7 +569,7 @@ def test_tags_without_tag_api_and_failures():
     assert data_tag.data_tags[BASE64 + 0x6000] == []
 
 
-# ------------------------------------------------------------- decode constants
+# decode constants
 
 
 def test_decode_constants_with_confidence_uses_il_constants():

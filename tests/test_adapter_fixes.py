@@ -51,7 +51,7 @@ def _privileged_view():
     return bv, worker
 
 
-# ----------------------------------------------------- whole-image intrinsic scan
+# whole-image intrinsic scan
 
 
 def test_privileged_instruction_outside_handlers_is_found_by_the_image_scan():
@@ -96,7 +96,7 @@ def test_intrinsic_scan_survives_broken_il():
                       "Privileged instruction (port output) in the image"}
 
 
-# ------------------------------------------------- confidence and shared-range names
+# confidence and shared-range names
 
 
 def test_site_confidence_does_not_lift_zero_low_word_codes():
@@ -129,7 +129,7 @@ def test_describe_ioctl_marks_possible_names():
     assert "Possibly" not in plugin.describe_ioctl(decode_ioctl(0x222003))
 
 
-# ------------------------------------------------------------- handling callee
+# handling callee
 
 
 def _view_with_traced_case():
@@ -163,7 +163,7 @@ def test_trace_helper_is_not_the_per_ioctl_handler():
     assert bv.get_function_at(wpp).name == "WPP_SF_qd"
 
 
-# --------------------------------------------------------- one row per routine
+# one row per routine
 
 
 def test_every_kmdf_callback_gets_its_own_handler_row_and_tag():
@@ -182,7 +182,7 @@ def test_every_kmdf_callback_gets_its_own_handler_row_and_tag():
         assert any(t.type.name == TAG_TYPE and t.data == "Handler: IRP_MJ_DEVICE_CONTROL (kmdf)" for t in tags)
 
 
-# ------------------------------------------------------------ manual comments
+# manual comments
 
 
 def _commentable_view():
@@ -252,7 +252,7 @@ def test_remove_dialog_says_what_is_kept(monkeypatch):
     assert "DRIVER_TRIAGE_IOCTL" in asked[0]
 
 
-# --------------------------------------------------------------------------- CLI
+# CLI
 
 
 def _run(argv, views):
@@ -299,7 +299,7 @@ def test_cli_max_il_nodes():
     assert "--max-il-nodes" in cli.build_parser().format_help()
 
 
-# ------------------------------------------------------------------- root loader
+# root loader
 
 
 def _load_root(name):

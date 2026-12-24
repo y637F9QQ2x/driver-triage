@@ -260,7 +260,7 @@ class ILConverter:
         self._cache: Dict[Tuple[str, int], Optional[ILFunction]] = {}
         self._cached_nodes = 0  # IL nodes held by the trees in ``_cache``
 
-    # ----------------------------------------------------------------- symbols
+    # symbols
     def symbol_name(self, address: int) -> str:
         if address in self._names:
             return self._names[address]
@@ -276,7 +276,7 @@ class ILConverter:
             self._names[address] = name
         return name
 
-    # --------------------------------------------------------------- variables
+    # variables
     def var(self, variable: Any) -> ILVar:
         if _attr(variable, "var") is not None and _attr(variable, "version") is not None:
             variable = variable.var  # SSA variable
@@ -294,7 +294,7 @@ class ILConverter:
         name = _attr(variable, "name", "")
         return ILVar(f"{kind}:{index}:{storage}", name if isinstance(name, str) else "", kind, storage)
 
-    # ------------------------------------------------------------- expressions
+    # expressions
     def _value(self, value: Any, depth: int) -> Any:
         if isinstance(value, bool) or isinstance(value, (int, float, str)):
             return value
@@ -373,7 +373,7 @@ class ILConverter:
                     fields.append((f"{key}_address", target))
         return ILExpr(op, tuple(fields), address, _int(_attr(instr, "size", 0)))
 
-    # --------------------------------------------------------------- functions
+    # functions
     def _params(self, func: Any) -> Tuple[ILVar, ...]:
         try:
             return tuple(self.var(v) for v in list(func.parameter_vars)[:64])
@@ -426,7 +426,7 @@ class ILConverter:
         return self.function(func, "hlil")
 
 
-# ------------------------------------------------------------------ view helpers
+# view helpers
 
 
 def view_pointer_size(bv: Any) -> int:
@@ -667,7 +667,7 @@ def wait_for_analysis(bv: Any, progress: Optional[ProgressFn] = None) -> Optiona
     return None
 
 
-# ----------------------------------------------------------------- the analysis
+# the analysis
 
 
 @dataclass
@@ -1497,7 +1497,7 @@ def analyze_view(
     return report
 
 
-# --------------------------------------------------------------- applying results
+# applying results
 
 
 @dataclass

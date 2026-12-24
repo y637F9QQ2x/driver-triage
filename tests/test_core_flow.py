@@ -72,7 +72,7 @@ def iosl_prologue(address=0x10):
     return E("SET_VAR", address, dest=IOSL, src=LOAD(V(IRP), 0xB8))
 
 
-# ------------------------------------------------------------------------ labels
+# labels
 
 
 def test_label_arithmetic_and_decode():
@@ -112,7 +112,7 @@ def test_framework_seeds():
     assert framework_seeds("other") == {}
 
 
-# ------------------------------------------------------------------- dataflow codes
+# dataflow codes
 
 
 def test_derived_codes_bypass_the_strict_filter_and_unrelated_constants_are_marked():

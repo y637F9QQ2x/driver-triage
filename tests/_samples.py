@@ -54,7 +54,7 @@ def sample_report(**overrides) -> TriageReport:
     return TriageReport(**values)
 
 
-# ------------------------------------------------------------------------ IL helpers
+# IL helpers
 
 
 def var(name: str, storage: int, source=REG, index: int = 0) -> bn.Variable:
@@ -90,7 +90,7 @@ def call(address: int, dest, params=(), output=()):
     return M("CALL", address, output=list(output), dest=dest, params=list(params))
 
 
-# ---------------------------------------------------------------------- WDM (x64)
+# WDM (x64)
 
 BASE64 = 0x140000000
 WDM = {
@@ -168,7 +168,7 @@ def build_wdm_x64_view() -> bn.BinaryView:
     return bv
 
 
-# ---------------------------------------------------------------------- WDM (x86)
+# WDM (x86)
 
 BASE32 = 0x10000
 WDM32 = {"DriverEntry": BASE32 + 0x1000, "Create": BASE32 + 0x1100, "DeviceControl": BASE32 + 0x1200,
@@ -204,7 +204,7 @@ def build_wdm_x86_view() -> bn.BinaryView:
     return bv
 
 
-# ---------------------------------------------------------------------- KMDF (x64)
+# KMDF (x64)
 
 KMDF = {
     "FxDriverEntry": BASE64 + 0x1000,

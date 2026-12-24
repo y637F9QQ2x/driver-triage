@@ -37,7 +37,7 @@ def _context(bv, cancelled=None):
     return bn_adapter._Context(bv, AnalysisOptions(), ILConverter(bv), 8, None, cancelled)
 
 
-# ------------------------------------------------------------- Function membership
+# Function membership
 
 
 def test_the_fake_function_has_the_real_membership_api_only():
@@ -71,7 +71,7 @@ def test_a_table_entry_in_data_gets_a_view_comment_not_a_hint_function_comment()
     assert hint.get_comment_at(DATA + 0x10) == ""
 
 
-# ------------------------------------------------------------- report-present marker
+# report-present marker
 
 
 def test_has_report_reads_only_the_small_marker():
@@ -102,7 +102,7 @@ def test_has_report_accepts_a_report_stored_without_the_marker_and_a_failed_stor
         bv.query_metadata(REPORT_PRESENT_KEY)
 
 
-# ------------------------------------------------------------- cancel and progress around apply
+# cancel and progress around apply
 
 
 def test_a_cancel_after_the_analysis_applies_and_stores_nothing(monkeypatch):
@@ -137,7 +137,7 @@ def test_apply_report_tells_progress_each_phase():
     apply_report(build_wdm_x64_view(), TriageReport(), progress=explode)  # a failing status bar never breaks it
 
 
-# ------------------------------------------------------------- prepared handlers
+# prepared handlers
 
 
 def test_created_and_re_enabled_handlers_share_one_undo_group():
@@ -187,7 +187,7 @@ def test_created_and_re_enabled_handlers_share_one_undo_group():
     assert any("0x140001600" in n and "re-enabled for this handler" in n for n in report.notes)
 
 
-# ------------------------------------------------------------- warn notes for caps
+# warn notes for caps
 
 
 def test_unknown_scopes_leave_probe_sites_not_assessed_and_say_so(monkeypatch):

@@ -139,7 +139,7 @@ def test_fuzz_assess_risk_with_context():
         assert 0 <= report.score <= 100
 
 
-# ----------------------------------------------------- seeded mutations of valid inputs
+# seeded mutations of valid inputs
 # (bit flips, byte sets, truncation, insertion and inflated length fields: test_core_fuzz._mutate)
 
 

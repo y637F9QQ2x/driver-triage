@@ -17,7 +17,7 @@ from driver_triage.core.il import ILExpr, ILFunction, ILVar
 from driver_triage.core.report import TriageReport
 from driver_triage.core.risk import HandlerInfo, RiskFinding, RiskReport
 
-# ------------------------------------------------------------ report round trip
+# report round trip
 
 
 def test_over_long_and_too_many_referenced_names_still_round_trip():
@@ -57,7 +57,7 @@ def test_reports_within_the_limits_serialise_unchanged():
     assert TriageReport.from_json(report.to_json()) == report
 
 
-# --------------------------------------------------------------- JSON pre-scan
+# JSON pre-scan
 
 
 def test_one_huge_string_token_is_rejected_by_the_bounded_pre_scan():
@@ -80,7 +80,7 @@ def test_pre_scan_still_handles_escapes_brackets_and_unterminated_strings():
         TriageReport.from_json('"' + "[" * 40 + '"]]]]')
 
 
-# ------------------------------------------------------- analyze_function work
+# analyze_function work
 
 
 def _E(op, address=0, size=0, **fields):

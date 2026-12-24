@@ -139,7 +139,7 @@ def _call_name(stmt: ILExpr) -> str:
     return ""
 
 
-# ----------------------------------------------------------------- DRIVER_OBJECT stores
+# DRIVER_OBJECT stores
 
 
 @dataclass(frozen=True)
@@ -387,7 +387,7 @@ def scan_driver_object_stores(fn: ILFunction, param_index: int = 0, pointer_size
                      tuple(global_stores), tuple(sorted(fast_io.items())) if fast_io else (), dropped[0])
 
 
-# ----------------------------------------------------------------------- KMDF calls
+# KMDF calls
 
 
 @dataclass(frozen=True)
@@ -754,7 +754,7 @@ def wdf_request_dispatch_types(fn: ILFunction, calls: Sequence[WdfCall]) -> Tupl
     return tuple(sorted(found))
 
 
-# ------------------------------------------------------------------ IOCTL candidates
+# IOCTL candidates
 
 
 def collect_ioctl_candidates(
@@ -785,7 +785,7 @@ def collect_ioctl_candidates(
     return tuple(sorted(analysis.candidates, key=lambda c: (c.value, c.address, c.context)))
 
 
-# ------------------------------------------------------------------ handler facts
+# handler facts
 
 
 def analyze_handler(fn: ILFunction, pointer_size: int = 8, irp_param_index: int = 1) -> HandlerFacts:

@@ -146,7 +146,7 @@ _MAX_RESULTS = 4096
 _U32 = 0xFFFFFFFF
 
 
-# ------------------------------------------------------------------------ names
+# names
 
 _STDCALL_RE = re.compile(r"^[_@]?([A-Za-z_][A-Za-z0-9_]*)@\d+$")
 _IMPORT_PREFIXES = ("__imp__", "__imp_", "_imp__", "_imp_")
@@ -171,7 +171,7 @@ def normalize_import_name(name: object) -> str:
     return text
 
 
-# ------------------------------------------------------------------------ labels
+# labels
 
 
 @dataclass(frozen=True)
@@ -248,7 +248,7 @@ def framework_seeds(framework: str) -> Dict[int, Label]:
     return {}
 
 
-# ------------------------------------------------------------------------ results
+# results
 
 
 @dataclass(frozen=True)
@@ -371,7 +371,7 @@ class FunctionAnalysis:
     capped: bool = False
 
 
-# ------------------------------------------------------------------------ state
+# state
 
 
 class _Flow:
@@ -402,7 +402,7 @@ class _Flow:
         other.increments, other.limit_vars = dict(self.increments), set(self.limit_vars)
         return other
 
-    # ----------------------------------------------------------- addresses
+    # addresses
     def stack_address(self, expr: Any, depth: int = 0) -> Optional[int]:
         """Stack offset designated by ``&var``, ``&var.field``, a pointer copy or ``ptr + k``."""
         expr = strip_wrappers(expr)
@@ -437,7 +437,7 @@ class _Flow:
         var = var_of(expr)
         return self.consts.get(var.ident) if var is not None else None
 
-    # ---------------------------------------------------------------- labels
+    # labels
     def _var_label(self, var: ILVar) -> Optional[Label]:
         if var.kind == "stack":
             return self.stack.get(var.storage)
@@ -517,7 +517,7 @@ class _Flow:
                 return self.stack.get(slot + offset)
         return None
 
-    # ----------------------------------------------------------- definitions
+    # definitions
     def define(self, dest: ILVar, src: Any, op: str, extra_offset: int = 0) -> None:
         """Apply ``dest = src`` (``SET_VAR_FIELD`` writes only part of ``dest``)."""
         ident = dest.ident
@@ -696,7 +696,7 @@ def _direct_target(node: ILExpr, pointer_size: int) -> Optional[int]:
     return None
 
 
-# ------------------------------------------------------------------------ traversal
+# traversal
 
 
 def _traverse(roots: Sequence[ILExpr], max_nodes: int) -> Iterator[Tuple[ILExpr, int, bool]]:
@@ -813,7 +813,7 @@ def _zero_fill_shape(flow: "_Flow", dest: ILExpr, params: Tuple[Any, ...]) -> bo
     return len(params) == 3 and flow.constant(params[1]) == 0 and flow.constant(params[2]) is not None
 
 
-# ------------------------------------------------------------------------ analysis
+# analysis
 
 
 class _Collector:
@@ -854,7 +854,7 @@ class _Collector:
         self.check: Optional[Callable[[], None]] = None
         self.branch_budget = MAX_TRAVERSAL_NODES
 
-    # -------------------------------------------------------------- results
+    # results
     def _flag(self, name: str) -> None:
         self.flags[name] = True
 
@@ -889,7 +889,7 @@ class _Collector:
             return
         self.partials[key] = PartialUse(kind, value, address)
 
-    # ------------------------------------------------------------ comparisons
+    # comparisons
     def _cmp_values(self, node: ILExpr, address: int) -> List[Tuple[int, str, bool]]:
         """``(value, context, derived)`` for an IOCTL-looking comparison (no side effects)."""
         out: List[Tuple[int, str, bool]] = []
@@ -969,7 +969,7 @@ class _Collector:
             return
         self.tables[(address, base)] = (base, stride, offset, induction)
 
-    # ---------------------------------------------------------------- branches
+    # branches
     def _branch_info(self, body: Any) -> Tuple[Optional[int], Optional[int], Optional[BranchFacts]]:
         """``(first address, handling callee, facts)`` of the code that handles one IOCTL.
 
@@ -1096,7 +1096,7 @@ class _Collector:
         for key in keys:
             self.branches.setdefault(key, info)
 
-    # -------------------------------------------------------------- memory
+    # memory
     def on_read(self, node: ILExpr, address: int) -> None:
         label = self.flow.label(node)
         if label is not None:
@@ -1139,7 +1139,7 @@ class _Collector:
             if src_label is not None and src_label.kind in LENGTH_KINDS:
                 self._flag("info_len")
 
-    # ---------------------------------------------------------------- calls
+    # calls
     def on_call(self, node: ILExpr, address: int) -> None:
         flow = self.flow
         name = _call_name(node, self.wdf_calls)
@@ -1209,7 +1209,7 @@ class _Collector:
             else:
                 self.flow.stack[effect[1]] = effect[2]
 
-    # ----------------------------------------------------------- assignments
+    # assignments
     def on_assign(self, node: ILExpr, address: int) -> None:
         src = node.get("src")
         stripped = strip_wrappers(src)
@@ -1273,7 +1273,7 @@ class _Collector:
             self._add(_fold(delta, _operand_size(node.get("right"), node.get("left"), node)), address, "sub",
                       False, must_be_strict=True)
 
-    # ---------------------------------------------------------------- visit
+    # visit
     def visit(self, node: ILExpr, address: int, post: bool) -> None:
         op = node.op
         if post:
@@ -1328,7 +1328,7 @@ class _Collector:
                 elif label.kind == K_CODE:
                     self._flag("code")
 
-    # -------------------------------------------------------------- finish
+    # finish
     def finish_tables(self) -> Tuple[TableRef, ...]:
         refs = []
         for (address, _), (base, stride, offset, induction) in sorted(self.tables.items()):

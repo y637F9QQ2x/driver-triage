@@ -272,7 +272,7 @@ def scan_device_setup(fn: ILFunction, pointer_size: int = 8, wdf_calls: Optional
     return DeviceScan(tuple(calls), tuple(init), applies, max(0, len(fn.body) - _MAX_SCAN_STATEMENTS), dropped)
 
 
-# ------------------------------------------------------------------------ strings
+# strings
 
 
 def decode_utf16z(data: Any, max_chars: int = MAX_STRING_CHARS) -> str:
@@ -333,7 +333,7 @@ def user_mode_path(link: str) -> Optional[str]:
     return None
 
 
-# ------------------------------------------------------------------------ SDDL
+# SDDL
 
 _ACE_RE = re.compile(r"\(([^()]*)\)")
 #: SID strings of principals that ordinary (non-administrator) users belong to.
@@ -402,7 +402,7 @@ def assess_sddl(sddl: str) -> SddlAssessment:
     return SddlAssessment(("none", "read", "write")[level], tuple(dict.fromkeys(principals)))
 
 
-# ------------------------------------------------------------------------ verdict
+# verdict
 
 
 @dataclass(frozen=True)

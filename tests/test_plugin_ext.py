@@ -190,7 +190,7 @@ def test_new_settings_reach_the_options(registered):
     assert options.apply_prototypes and options.wait_for_analysis and options.remove_stale_annotations
 
 
-# ------------------------------------------------------------------------------ cli
+# cli
 
 
 def _run(argv, views, **kwargs):

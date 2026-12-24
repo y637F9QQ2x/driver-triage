@@ -406,7 +406,7 @@ def ioctl_symbol(code: int) -> str:
     return f"IOCTL_{code:08X}"
 
 
-# --------------------------------------------------------------------------- text parsing
+# text parsing
 
 _TOKEN_RE = re.compile(
     r"\s*(?:"

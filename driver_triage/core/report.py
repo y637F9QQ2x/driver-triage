@@ -121,7 +121,7 @@ class TriageReport:
     applied: Optional[AppliedChanges] = None
     subsystem: str = ""
 
-    # ------------------------------------------------------------------ helpers
+    # helpers
     def unique_ioctls(self) -> List[IOCTLInfo]:
         return [decode_ioctl(code) for code in sorted({site.code for site in self.ioctls})]
 
@@ -136,7 +136,7 @@ class TriageReport:
         """``True`` when no dispatch routine, IOCTL code or KMDF binding was found."""
         return self.dispatch.is_empty and not self.ioctls and self.wdf is None and not self.callbacks
 
-    # ------------------------------------------------------------ serialisation
+    # serialisation
     def _cut_notes(self) -> List[str]:
         """Notes for the data :meth:`to_dict` cuts to the limits :meth:`from_dict` accepts."""
         notes: List[str] = []
@@ -359,7 +359,7 @@ class TriageReport:
         return cls.from_dict(data)
 
 
-# ------------------------------------------------------------------ JSON helpers
+# JSON helpers
 
 # The depth pre-scan finds the next quote or bracket with a plain character-class search and then
 # consumes a string body with a match bounded to _MAX_JSON_STRING characters, so no single C-level
@@ -680,7 +680,7 @@ def _options_from(obj: _Obj) -> Tuple[Tuple[str, Any], ...]:
     return tuple(result)
 
 
-# ------------------------------------------------------------------- rendering
+# rendering
 
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~])")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")

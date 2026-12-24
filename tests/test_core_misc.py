@@ -21,7 +21,7 @@ from driver_triage.core.prototypes import (
 )
 from driver_triage.core.tables import infer_stride, read_ioctl_table, scan_ioctl_tables
 
-# ------------------------------------------------------------------------ tables
+# tables
 
 BASE = 0x140003000
 CODE_START, CODE_END = 0x140001000, 0x140002000
@@ -123,7 +123,7 @@ def test_scan_ioctl_tables_fuzz_never_raises_unexpected():
             pass
 
 
-# ------------------------------------------------------------------------ PE / SEH
+# PE / SEH
 
 
 def _pe(machine=0x8664, magic=0x20B, subsystem=1, exception=(0x3000, 24), optional_size=0xF0, directories=16):
@@ -222,7 +222,7 @@ def test_parse_scope_tables():
     assert truncated == ()
 
 
-# ------------------------------------------------------------------------ prototypes
+# prototypes
 
 
 def test_prototypes_render_with_and_without_wdk_types():
@@ -271,7 +271,7 @@ def test_role_for_name(name, role):
     assert role_for_name(name) == role
 
 
-# ------------------------------------------------------------------------ model
+# model
 
 
 def test_kernel_imports_and_model():
@@ -289,7 +289,7 @@ def test_kernel_imports_and_model():
     assert user.model == "unknown" and not user.kernel and user.reasons == ()
 
 
-# ------------------------------------------------------------------------ annotation log
+# annotation log
 
 
 def test_annotation_log_roundtrip_and_validation():

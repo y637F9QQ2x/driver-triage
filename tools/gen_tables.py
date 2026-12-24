@@ -63,7 +63,7 @@ def _license_block(path: Path) -> List[str]:
     return [("    " + line[indent:]) if line else "" for line in lines]
 
 
-# --------------------------------------------------------------------------- KMDF function table
+# KMDF function table
 
 
 def parse_funcenum(path: Path) -> Tuple[List[str], int]:
@@ -124,7 +124,7 @@ def render_wdf(wdf: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-# --------------------------------------------------------------------------- control codes and device types
+# control codes and device types
 
 
 def _crate_version(crate: Path) -> str:

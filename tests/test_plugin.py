@@ -51,7 +51,7 @@ def test_read_options_without_schema_uses_defaults():
     assert plugin.read_options() == AnalysisOptions()  # Settings empty: getters raise, defaults kept
 
 
-# ------------------------------------------------------------------ settings names and migration
+# settings names and migration
 
 SETTING_KEYS = ("maxCallDepth", "maxFunctions", "maxIlNodes", "strictIoctlFilter", "createMissingFunctions",
                 "waitForAnalysis", "renameHandlers", "applyPrototypes", "annotate", "highlight", "addTags",

@@ -18,7 +18,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tupl
 __fake__ = True
 core_version = "fake-0.0"
 
-# --------------------------------------------------------------------------- enums (real values)
+# enums (real values)
 
 
 class SymbolType(enum.IntEnum):
@@ -220,7 +220,7 @@ HighLevelILOperation = enum.IntEnum(  # type: ignore[misc]
     "HighLevelILOperation", [("HLIL_" + name, index) for index, name in enumerate(_HLIL_NAMES)]
 )
 
-# --------------------------------------------------------------------------- logging
+# logging
 
 LOG_RECORDS: List[Tuple[str, str]] = []
 
@@ -249,7 +249,7 @@ def log_alert(text: Any, logger: str = "") -> None:
     _log("alert", text, logger)
 
 
-# --------------------------------------------------------------------------- interaction
+# interaction
 
 
 class _InteractionState:
@@ -303,7 +303,7 @@ for _name in ("get_text_line_input", "get_int_input", "show_message_box", "show_
     setattr(interaction, _name, globals()[_name])
 sys.modules["binaryninja.interaction"] = interaction
 
-# --------------------------------------------------------------------------- PluginCommand
+# PluginCommand
 
 
 class _CommandRecord:
@@ -359,7 +359,7 @@ class PluginCommand:
         cls.registered.clear()
 
 
-# --------------------------------------------------------------------------- Settings
+# Settings
 
 
 class Settings:
@@ -480,7 +480,7 @@ class Settings:
         cls._values.clear()
 
 
-# --------------------------------------------------------------------------- background tasks
+# background tasks
 
 
 class BackgroundTask:
@@ -528,7 +528,7 @@ class BackgroundTaskThread(BackgroundTask):
         return None
 
 
-# --------------------------------------------------------------------------- symbols / types
+# symbols / types
 
 
 class Symbol:
@@ -602,7 +602,7 @@ class FileMetadata:
         self.filename = filename
 
 
-# --------------------------------------------------------------------------- IL
+# IL
 
 
 class Variable:
@@ -745,7 +745,7 @@ class Platform:
         self.name = name
 
 
-# --------------------------------------------------------------------------- functions / views
+# functions / views
 
 
 class Function:
@@ -1001,7 +1001,7 @@ class BinaryView:
         if data:
             self.segments.append(Segment(start, len(data)))
 
-    # ---------------------------------------------------------------- memory
+    # memory
     @property
     def start(self) -> int:
         return self._start
@@ -1059,7 +1059,7 @@ class BinaryView:
         self.sections[name] = section
         return section
 
-    # ------------------------------------------------------------- functions
+    # functions
     def fake_add_function(self, start: int, name: Optional[str] = None, **kwargs: Any) -> Function:
         func = Function(self, start, name, **kwargs)
         self.functions.append(func)
@@ -1095,7 +1095,7 @@ class BinaryView:
     def get_functions_by_name(self, name: str, plat: Any = None, ordered_filter: Any = None) -> List[Function]:
         return [f for f in self.functions if f.name == name]
 
-    # --------------------------------------------------------------- symbols
+    # symbols
     def _replace_symbol(self, old: Symbol, new: Symbol) -> None:
         self._symbols = [s for s in self._symbols if s is not old]
         self._symbols.append(new)
@@ -1159,7 +1159,7 @@ class BinaryView:
             result.setdefault(symbol.name, []).append(symbol)
         return result
 
-    # ------------------------------------------------------------ references
+    # references
     def fake_add_code_ref(self, target: int, function: Function, address: int) -> None:
         self._code_refs.setdefault(target, []).append(ReferenceSource(function, self.arch, address))
 
@@ -1170,7 +1170,7 @@ class BinaryView:
             refs = refs[:max_items]
         return iter(refs)
 
-    # ------------------------------------------------------------- metadata
+    # metadata
     def store_metadata(self, key: str, md: Any, flags: Any = None, isAuto: Optional[bool] = None) -> None:
         if not isinstance(md, (str, int, float, bool, bytes, list, dict)):
             raise TypeError("unsupported metadata type")
@@ -1187,7 +1187,7 @@ class BinaryView:
     def remove_metadata(self, key: str) -> None:
         self._metadata.pop(key, None)
 
-    # -------------------------------------------------------------- comments
+    # comments
     def set_comment_at(self, addr: int, comment: str) -> None:
         if comment:
             self._comments[addr] = comment
@@ -1197,7 +1197,7 @@ class BinaryView:
     def get_comment_at(self, addr: int) -> str:
         return self._comments.get(addr, "")
 
-    # ------------------------------------------------------------------ undo
+    # undo
     @contextlib.contextmanager
     def undoable_transaction(self) -> Iterator[None]:
         self.undo_log.append("begin")
@@ -1218,7 +1218,7 @@ class BinaryView:
     def revert_undo_actions(self, id: Optional[str] = None) -> None:
         self.undo_log.append(f"revert_undo_actions:{id}")
 
-    # ------------------------------------------------------------------ tags
+    # tags
     def create_tag_type(self, name: str, icon: str) -> TagType:
         tag_type = TagType(name, icon)
         self.tag_types[name] = tag_type
@@ -1245,7 +1245,7 @@ class BinaryView:
         self.databases.append(filename)
         return True
 
-    # ----------------------------------------------------------------- types
+    # types
     def get_type_by_name(self, name: Any) -> Optional[Any]:
         return self.user_types.get(str(name))
 
@@ -1294,7 +1294,7 @@ class BinaryView:
     def get_data_var_at(self, addr: int) -> Optional[DataVariable]:
         return self.data_vars.get(addr)
 
-    # --------------------------------------------------------------- reports
+    # reports
     def show_markdown_report(self, title: str, contents: str, plaintext: str = "") -> None:
         self.reports.append((title, contents, plaintext))
 

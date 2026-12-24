@@ -36,7 +36,7 @@ from driver_triage.core.risk import HandlerInfo, RiskFinding, RiskReport
 from driver_triage.core.tables import MAX_TABLE_ENTRIES, read_ioctl_table, scan_ioctl_tables
 from driver_triage.core.wdf import wdf_table_offset
 
-# ------------------------------------------------------------- KMDF global-store overlay
+# KMDF global-store overlay
 
 CONFIG = 0x140020000  # a static WDF_IO_QUEUE_CONFIG
 DEVICE_CONTROL = CONFIG + 0x28  # its EvtIoDeviceControl member
@@ -87,7 +87,7 @@ def test_below_the_cap_nothing_is_flagged():
     assert not _hits([]).truncated and _hits([]) == ()
 
 
-# ------------------------------------------------------------- DRIVER_OBJECT global stores
+# DRIVER_OBJECT global stores
 
 
 def test_scan_driver_object_stores_counts_dropped_global_stores():
@@ -98,7 +98,7 @@ def test_scan_driver_object_stores_counts_dropped_global_stores():
     assert len(small.global_stores) == 5 and small.dropped_global_stores == 0
 
 
-# ------------------------------------------------------------- dispatch tables
+# dispatch tables
 
 
 def _entries(count, device=0x22):
@@ -140,7 +140,7 @@ def test_scan_ioctl_tables_flags_max_tables_and_long_tables():
     assert len(long_table.entries) == MAX_TABLE_ENTRIES and long_table.truncated
 
 
-# ------------------------------------------------------------- __try scope tables
+# __try scope tables
 
 
 def _scope_image(functions):
@@ -194,7 +194,7 @@ def test_empty_scope_scan():
     assert scan_scope_tables(lambda rva, n: b"", 0, 0) == ScopeScan() and not ScopeScan().is_unknown(0)
 
 
-# ------------------------------------------------------------- per-function result caps
+# per-function result caps
 
 
 def _compares(codes, start=0x10):
@@ -244,7 +244,7 @@ def test_branch_larger_than_the_subtree_cap_has_unknown_facts():
     assert small.candidates[0].branch is not None and not small.capped
 
 
-# ------------------------------------------------------------- device exposure
+# device exposure
 
 
 def test_device_scan_counts_skipped_statements_and_dropped_calls(monkeypatch):
@@ -267,7 +267,7 @@ def test_assess_exposure_records_cut_lists():
     assert exposure == replace(exposure, omitted=())  # not part of the stored report's identity
 
 
-# ------------------------------------------------------------- report serialisation
+# report serialisation
 
 
 def test_to_dict_notes_every_cut():

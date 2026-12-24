@@ -64,7 +64,7 @@ ARG1, ARG2, RAX, RBX, RCX, RDX, R8 = (reg(n, i) for i, n in enumerate(["arg1", "
 TABLE = 0x140005000
 
 
-# ------------------------------------------------------------------------- IL helpers
+# IL helpers
 
 
 def test_const_value_and_wrappers():
@@ -119,7 +119,7 @@ def test_walk_inherits_addresses():
     assert [n.op for n, _ in walk(pairs)] == ["JUMP_TO", "VAR", "CONST"]
 
 
-# ----------------------------------------------------------------------- DRIVER_OBJECT
+# DRIVER_OBJECT
 
 
 def _driver_entry():
@@ -203,7 +203,7 @@ def test_scan_ignores_malformed_statements():
     assert scan.stores == () and scan.calls == ()
 
 
-# ------------------------------------------------------------------------ KMDF calls
+# KMDF calls
 
 
 def _load_entry(offset, base=None):
@@ -380,7 +380,7 @@ def test_resolve_wdf_callbacks_ignores_non_stack_addresses():
     assert resolve_wdf_callbacks(fn, scan_wdf_calls(fn, TABLE, 8), 8) == ()
 
 
-# ------------------------------------------------------------------- IOCTL candidates
+# IOCTL candidates
 
 
 def test_collect_ioctl_candidates_contexts():
@@ -489,7 +489,7 @@ def test_sub_context_is_always_strict():
     assert collect_ioctl_candidates(E("SUB", 0x10, left=E("LOAD", src=V(RAX)), right=C(0x222000))) == ()
 
 
-# ------------------------------------------------------------------------ handler facts
+# handler facts
 
 
 def test_analyze_handler_x64():

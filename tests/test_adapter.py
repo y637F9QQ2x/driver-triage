@@ -50,7 +50,7 @@ from driver_triage.core.options import AnalysisOptions
 from driver_triage.core.report import TriageReport
 from driver_triage.core.risk import DANGEROUS_IMPORTS
 
-# --------------------------------------------------------------------------- converter
+# converter
 
 
 def test_converter_maps_operations_variables_and_names():
@@ -152,7 +152,7 @@ def test_converter_function_caching_and_failures():
     assert dc.level == "hlil" and dc.body[0].op == "BLOCK"
 
 
-# ----------------------------------------------------------------------- view helpers
+# view helpers
 
 
 def test_view_helpers():
@@ -174,7 +174,7 @@ def test_view_helpers():
     assert view_image_base(Odd()) == 0x1000
 
 
-# ------------------------------------------------------------------------------ WDM
+# WDM
 
 
 def test_analyze_wdm_x64_end_to_end():
@@ -286,7 +286,7 @@ def test_analyze_wdm_x86_with_probe():
     assert report.risk.by_category("probe_observed")
 
 
-# ----------------------------------------------------------------------------- KMDF
+# KMDF
 
 
 def test_find_wdf_bind_info():
@@ -395,7 +395,7 @@ def test_wdf_import_without_bind_info_adds_note():
     assert any("WdfVersionBind" in note for note in report.notes)
 
 
-# ---------------------------------------------------------------- robustness / misc
+# robustness / misc
 
 
 def test_empty_view():
@@ -544,7 +544,7 @@ def test_adapter_never_imports_beyond_public_binaryninja_api():
     assert bn_adapter.binaryninja is bn
 
 
-# ------------------------------------------------------------- bounds and cancellation
+# bounds and cancellation
 
 
 def _two_heuristic_handlers_view():

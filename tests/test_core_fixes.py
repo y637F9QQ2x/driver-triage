@@ -44,7 +44,7 @@ from driver_triage.core.risk import (
 from driver_triage.core.tables import infer_stride, scan_ioctl_tables
 from driver_triage.core.wdf import WdfBindInfo, WdfVersion
 
-# ----------------------------------------------------------------------- IL helpers
+# IL helpers
 
 
 def E(op, address=0, size=0, **fields):
@@ -103,7 +103,7 @@ def branch_callee(*case_body):
     return use.callee
 
 
-# ------------------------------------------------------- shared/vendor-range SDK names
+# shared/vendor-range SDK names
 
 
 def test_standard_range_boundaries():
@@ -161,7 +161,7 @@ def test_report_name_column_marks_possible_names():
     assert "[possible SDK name (shared/vendor range): IOCTL_IEEE1394_API_REQUEST (+1)]" in text
 
 
-# ---------------------------------------------------------- corroborated whitelist
+# corroborated whitelist
 
 
 def test_heuristic_confidence_never_lifts_low_shapes():
@@ -224,7 +224,7 @@ def test_scanned_tables_do_not_whitelist_low_shapes_but_compared_tables_do():
     assert infer_stride(blob, 0, 8) == 16  # a table compared against IoControlCode is corroborated
 
 
-# ------------------------------------------------------ privileged instructions in the image
+# privileged instructions in the image
 
 
 def test_image_intrinsics_outside_handlers_are_reported_one_level_lower():
@@ -269,7 +269,7 @@ def test_intrinsic_site_rejects_bad_fields(args):
         IntrinsicSite(*args)
 
 
-# ------------------------------------------------- several routines serving one major
+# several routines serving one major
 
 NEITHER = decode_ioctl(0x222003)
 
@@ -311,7 +311,7 @@ def test_pools_do_not_cross_majors_or_frameworks():
     assert [f.address for f in report.findings if f.severity == SEVERITY_CRITICAL] == [0x1200]
 
 
-# ------------------------------------------------------------- the handling callee
+# the handling callee
 
 
 def test_branch_callee_prefers_the_call_receiving_request_data():
@@ -349,7 +349,7 @@ def test_is_helper_callee():
         assert not is_helper_callee(name), name
 
 
-# ---------------------------------------------------------- chained unwind data
+# chained unwind data
 
 
 def _put(image, offset, *values):
@@ -408,7 +408,7 @@ def test_broken_and_cyclic_chains_are_skipped():
     assert scopes == ()
 
 
-# ------------------------------------------------------------- manual comment log
+# manual comment log
 
 
 def test_annotation_log_manual_comments_roundtrip_and_validation():
@@ -427,7 +427,7 @@ def test_annotation_log_manual_comments_roundtrip_and_validation():
         AnnotationLog.from_json(json.dumps(broken))
 
 
-# --------------------------------------------------------------- plain-text parity
+# plain-text parity
 
 
 def test_text_rendering_matches_markdown_content():
